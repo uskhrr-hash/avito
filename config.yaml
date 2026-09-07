@@ -96,6 +96,7 @@ avito_sync:
   refresh_ids_after_publish: true
   # Нет в posting (остатки кончились) → quantity=0 на Avito
   close_oos: true
+
   diff_only: true
   force_full_sync: false
   seed_on_empty: true
@@ -106,9 +107,6 @@ avito_sync:
   full_ids_daily_hour: 3
   photo_updates_diff_only: false  # CRITICAL: true wiped catalog (Avito full-replace)
   force_full_photo_updates: true  # next builds emit full existing-ads XML
-
-# Shared photo runtime for Photo v2 (disk/stock helpers; secrets → photo_upload.stores).
-# UI process: run_photo_v2.py → :8766 (avito-photo-v2). Legacy v1 removed (S6).
 photo_upload:
   enabled: true
   host: 127.0.0.1
@@ -157,7 +155,7 @@ autoload:
   compress_photos: true
   jpeg_max_dimension: 1920
   compress_min_kb: 400
-  # Менеджеры загружают через https://avito.shinaufa.ru/
+  # Менеджеры загружают через https://avito.shinaufa.ru/photo/
   photo_article_first: false
   manager_inbox_subdir: входящие
   # Если нет фото артикула — Yokohama Geolandar G015.jpg (бренд+модель)

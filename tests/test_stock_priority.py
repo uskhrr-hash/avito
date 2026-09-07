@@ -3,6 +3,7 @@ import unittest
 from avito.stock_priority import (
     RegisterLine,
     StockPriorityConfig,
+    article_has_sam_mb_cash_stock,
     is_seller_star_source,
     resolve_register_article,
     resolve_register_stock,
@@ -130,7 +131,7 @@ class TestStockPriority(unittest.TestCase):
         ]
         result = resolve_register_article("100", "Tire A", lines, self.cfg)
         assert result is not None
-        self.assertEqual(result.priority, "p5")
+        self.assertEqual(result.priority, "p6")
         self.assertTrue(result.ushk_in_stock)
 
     def test_ushk_in_stock_false_without_ushk(self):
@@ -147,9 +148,7 @@ class TestStockPriority(unittest.TestCase):
 
     def test_sam_mb_cash_price_moscow_40_plus(self):
         lines = [RegisterLine("100", "Tire A", "Сам МБ Москва", 3200, 40)]
-        result = resolve_register_article("100", "Tire A", lines, self.cfg)
-        assert result is not None
-        self.assertTrue(result.sam_mb_cash_price)
+        self.assertTrue(article_has_sam_mb_cash_stock("100", lines, self.cfg))
 
     def test_sam_mb_cash_price_false_below_threshold(self):
         lines = [

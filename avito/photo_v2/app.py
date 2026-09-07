@@ -41,7 +41,7 @@ SESSION_STORE = "photo_v2_store"
 ROLE_STORE = "store"
 COOKIE_NAME = "photo_v2_session"
 COOKIE_PATH = "/"
-ASSET_V = "14"
+ASSET_V = "16"
 
 
 async def request_payload(request: Request) -> dict:
@@ -213,6 +213,12 @@ def _login_html(runtime: PhotoV2Runtime) -> str:
           <button type="button" id="listings-check">Проверить</button>
         </div>
         <p id="listings-hint" class="hint">Введите артикул и нажмите «Проверить»</p>
+        <div class="manual-prices-box">
+          <button type="button" class="secondary" id="manual-prices-toggle">Ручные цены</button>
+          <p id="manual-prices-hint" class="hint" hidden></p>
+          <ul id="manual-prices-list" class="manual-prices-list" hidden></ul>
+          <button type="button" class="secondary" id="manual-prices-more" hidden>Ещё</button>
+        </div>
         <div id="listings-card" class="check-card" hidden></div>
       </div>
 
@@ -576,5 +582,158 @@ def create_app(
                 "photos_urls": saved_urls,
             }
         )
+
+    @app.get("/api/admin/manual-price/{article}")
+    async def admin_get_manual_price(
+        request: Request, article: str
+    ) -> JSONResponse:
+        """Same contract as photo_upload v1 — leftover clients / muscle memory."""
+        _require_store(request, runtime)
+        try:
+            art = validate_article(article)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        def _read() -> dict:
+            from avito.stock_db import get_manual_price_row, stock_connection
+
+            with stock_connection(
+                storage.stock_db_path, schema_path=storage.stock_db_schema
+            ) as conn:
+                row = get_manual_price_row(conn, art)
+            if row is None:
+                return {"article": art, "manual_price": None}
+            return {
+                "article": row.article,
+                "manual_price": row.price,
+                "updated_at": row.updated_at,
+                "updated_by": row.updated_by,
+            }
+
+        return JSONResponse(await asyncio.to_thread(_read))
+
+    @app.get("/api/admin/manual-prices")
+    async def admin_list_manual_prices(
+        request: Request,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> JSONResponse:
+        """On-demand list of manual overrides. Not part of /api/listings."""
+        _require_store(request, runtime)
+        try:
+            lim = int(limit)
+        except (TypeError, ValueError):
+            lim = 200
+        try:
+            off = int(offset)
+        except (TypeError, ValueError):
+            off = 0
+        lim = max(1, min(lim, 500))
+        off = max(0, off)
+
+        def _read() -> dict:
+            from avito.stock_db import stock_connection
+
+            try:
+                from avito.stock_db import list_manual_prices as _list_fn
+            except ImportError:
+                _list_fn = None
+
+            with stock_connection(
+                storage.stock_db_path, schema_path=storage.stock_db_schema
+            ) as conn:
+                if _list_fn is not None:
+                    rows, total = _list_fn(conn, limit=lim, offset=off)
+                    items = [
+                        {
+                            "article": row.article,
+                            "price": row.price,
+                            "updated_at": row.updated_at,
+                            "updated_by": row.updated_by,
+                        }
+                        for row in rows
+                    ]
+                else:
+                    total_row = conn.execute(
+                        "SELECT COUNT(*) AS n FROM manual_prices"
+                    ).fetchone()
+                    total = int(total_row["n"] if total_row is not None else 0)
+                    items = []
+                    for raw in conn.execute(
+                        """
+                        SELECT article, price, updated_at, updated_by
+                        FROM manual_prices
+                        ORDER BY updated_at DESC, article
+                        LIMIT ? OFFSET ?
+                        """,
+                        (lim, off),
+                    ).fetchall():
+                        try:
+                            price = float(raw["price"])
+                        except (TypeError, ValueError):
+                            continue
+                        art = str(raw["article"] or "").strip()
+                        if not art:
+                            continue
+                        items.append(
+                            {
+                                "article": art,
+                                "price": price,
+                                "updated_at": str(raw["updated_at"] or ""),
+                                "updated_by": str(raw["updated_by"] or ""),
+                            }
+                        )
+            return {
+                "items": items,
+                "total": total,
+                "limit": lim,
+                "offset": off,
+            }
+
+        return JSONResponse(await asyncio.to_thread(_read))
+
+    @app.post("/api/admin/manual-price")
+    async def admin_set_manual_price(request: Request) -> JSONResponse:
+        """Save or clear manual override in avito_stock.db.manual_prices."""
+        store = _require_store(request, runtime)
+        payload = await request_payload(request)
+        try:
+            art = validate_article(str(payload.get("article", "")))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        clear = bool(payload.get("clear"))
+        by = f"store:{store.prefix}"
+        raw_price = payload.get("price")
+
+        def _write() -> dict:
+            from avito.stock_db import (
+                clear_manual_price,
+                set_manual_price,
+                stock_connection,
+            )
+
+            with stock_connection(
+                storage.stock_db_path, schema_path=storage.stock_db_schema
+            ) as conn:
+                if clear:
+                    clear_manual_price(conn, art)
+                    return {"ok": True, "article": art, "manual_price": None}
+                try:
+                    price = float(raw_price)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("Укажите цену") from exc
+                row = set_manual_price(conn, art, price, updated_by=by)
+            return {
+                "ok": True,
+                "article": row.article,
+                "manual_price": row.price,
+                "updated_at": row.updated_at,
+                "updated_by": row.updated_by,
+            }
+
+        try:
+            return JSONResponse(await asyncio.to_thread(_write))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return app

@@ -16,7 +16,7 @@ from avito.photos import article_photo_filenames, human_photo_hint
 ROOT = Path(__file__).resolve().parent
 LOG = logging.getLogger("prepare_photos")
 
-PHOTO_APP_URL = "https://avito.shinaufa.ru/"
+PHOTO_APP_URL = "https://avito.shinaufa.ru/photo/"
 
 
 def parse_args() -> argparse.Namespace:

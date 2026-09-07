@@ -8,6 +8,9 @@
   const LISTINGS_MS = 15000;
   const PHOTOS_MS = 15000;
   const DELETE_MS = 15000;
+  const MANUAL_PRICE_MS = 10000;
+  const MANUAL_PRICES_MS = 10000;
+  const MANUAL_PRICES_LIMIT = 200;
   const UPLOAD_MS = 120000;
   const LOOKUP_DEBOUNCE_MS = 350;
   const SEARCH_DEBOUNCE_MS = 320;
@@ -54,6 +57,10 @@
   const listingsCheck = document.getElementById("listings-check");
   const listingsCard = document.getElementById("listings-card");
   const listingsHint = document.getElementById("listings-hint");
+  const manualPricesToggle = document.getElementById("manual-prices-toggle");
+  const manualPricesHint = document.getElementById("manual-prices-hint");
+  const manualPricesList = document.getElementById("manual-prices-list");
+  const manualPricesMore = document.getElementById("manual-prices-more");
   const photosList = document.getElementById("photos-list");
   const photosMore = document.getElementById("photos-more");
   const photosHint = document.getElementById("photos-hint");
@@ -86,6 +93,11 @@
   let activeTab = "upload";
   let listingsSeq = 0;
   let listingsBusy = false;
+  let manualPricesSeq = 0;
+  let manualPricesBusy = false;
+  let manualPricesOffset = 0;
+  let manualPricesHasMore = false;
+  let manualPricesOpen = false;
 
   let photosOffset = 0;
   let photosHasMore = false;
@@ -123,7 +135,7 @@
   }
 
   function abortTabFetches() {
-    ["listings", "photos"].forEach((key) => {
+    ["listings", "photos", "manual-prices"].forEach((key) => {
       const prev = abortByKey.get(key);
       if (prev) {
         try {
@@ -189,6 +201,13 @@
     const keys = Array.from(jsonCache.keys());
     for (const key of keys) {
       if (String(key).indexOf("api/photos?") === 0) jsonCache.delete(key);
+    }
+  }
+
+  function invalidateListingsCache() {
+    const keys = Array.from(jsonCache.keys());
+    for (const key of keys) {
+      if (String(key).indexOf("api/listings") === 0) jsonCache.delete(key);
     }
   }
 
@@ -673,6 +692,253 @@
     return String(Math.round(Number(price))) + " ₽";
   }
 
+  function formatPriceNum(value) {
+    if (value === null || value === undefined || value === "") return "";
+    const n = Number(value);
+    if (!isFinite(n)) return "";
+    return String(Math.round(n));
+  }
+
+  async function saveManualPrice(article, price, clear) {
+    const { res, body } = await api(
+      "api/admin/manual-price",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          article: article,
+          price: clear ? null : price,
+          clear: !!clear,
+        }),
+      },
+      MANUAL_PRICE_MS
+    );
+    if (!res.ok) {
+      throw new Error(detail(body) || "Ошибка " + res.status);
+    }
+    invalidateListingsCache();
+    if (manualPricesOpen) {
+      loadManualPrices({ append: false, silent: true });
+    }
+    return body;
+  }
+
+  function formatManualDate(iso) {
+    const s = String(iso || "").trim();
+    if (!s) return "";
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return m[3] + "." + m[2] + "." + m[1];
+    return s.slice(0, 10);
+  }
+
+  function clearManualPricesPanel() {
+    manualPricesSeq += 1;
+    manualPricesBusy = false;
+    manualPricesOffset = 0;
+    manualPricesHasMore = false;
+    manualPricesOpen = false;
+    if (manualPricesList) {
+      manualPricesList.hidden = true;
+      manualPricesList.innerHTML = "";
+    }
+    if (manualPricesHint) {
+      manualPricesHint.hidden = true;
+      manualPricesHint.textContent = "";
+      manualPricesHint.className = "hint";
+    }
+    if (manualPricesMore) manualPricesMore.hidden = true;
+    if (manualPricesToggle) manualPricesToggle.disabled = false;
+  }
+
+  function appendManualPriceRow(row) {
+    if (!manualPricesList || !row) return;
+    const art = String(row.article || "").trim();
+    if (!art) return;
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "manual-prices-row";
+    btn.setAttribute("data-article", art);
+
+    const artEl = document.createElement("span");
+    artEl.className = "manual-prices-art";
+    artEl.textContent = art;
+
+    const priceEl = document.createElement("span");
+    priceEl.className = "manual-prices-price";
+    const price = formatPriceNum(row.price);
+    priceEl.textContent = price ? price + " ₽" : "—";
+
+    const dateEl = document.createElement("span");
+    dateEl.className = "manual-prices-date";
+    dateEl.textContent = formatManualDate(row.updated_at);
+
+    btn.appendChild(artEl);
+    btn.appendChild(priceEl);
+    if (dateEl.textContent) btn.appendChild(dateEl);
+    li.appendChild(btn);
+    manualPricesList.appendChild(li);
+  }
+
+  async function loadManualPrices(opts) {
+    const append = !!(opts && opts.append);
+    const silent = !!(opts && opts.silent);
+    if (manualPricesBusy && !silent) return;
+    const seq = ++manualPricesSeq;
+    const offset = append ? manualPricesOffset : 0;
+    manualPricesBusy = true;
+    if (manualPricesToggle) manualPricesToggle.disabled = true;
+    if (manualPricesMore) manualPricesMore.disabled = true;
+    if (manualPricesHint && !silent) {
+      manualPricesHint.hidden = false;
+      manualPricesHint.textContent = append ? "Ещё…" : "Загрузка…";
+      manualPricesHint.className = "hint";
+    }
+    try {
+      const p = new URLSearchParams();
+      p.set("limit", String(MANUAL_PRICES_LIMIT));
+      p.set("offset", String(offset));
+      const { res, body } = await api(
+        "api/admin/manual-prices?" + p.toString(),
+        { method: "GET" },
+        MANUAL_PRICES_MS,
+        "manual-prices"
+      );
+      if (seq !== manualPricesSeq) return;
+      if (!res.ok) {
+        if (manualPricesHint) {
+          manualPricesHint.hidden = false;
+          manualPricesHint.textContent = detail(body);
+          manualPricesHint.className = "hint warn";
+        }
+        return;
+      }
+      const items = (body && body.items) || [];
+      const total =
+        body && body.total != null ? Number(body.total) : items.length;
+      if (!append && manualPricesList) {
+        manualPricesList.innerHTML = "";
+      }
+      items.forEach(appendManualPriceRow);
+      manualPricesOffset = offset + items.length;
+      manualPricesHasMore = manualPricesOffset < total;
+      manualPricesOpen = true;
+
+      if (!items.length && !append) {
+        if (manualPricesList) manualPricesList.hidden = true;
+        if (manualPricesMore) manualPricesMore.hidden = true;
+        if (manualPricesHint) {
+          manualPricesHint.hidden = false;
+          manualPricesHint.textContent = "Нет ручных цен";
+          manualPricesHint.className = "hint";
+        }
+        return;
+      }
+
+      if (manualPricesList) manualPricesList.hidden = false;
+      if (manualPricesMore) {
+        manualPricesMore.hidden = !manualPricesHasMore;
+      }
+      if (manualPricesHint) {
+        manualPricesHint.hidden = false;
+        manualPricesHint.textContent =
+          total === 1 ? "1 ручная цена" : "Ручных цен: " + total;
+        manualPricesHint.className = "hint";
+      }
+    } catch (ex) {
+      if (seq !== manualPricesSeq) return;
+      if (ex && ex.name === "AbortError") return;
+      if (manualPricesHint) {
+        manualPricesHint.hidden = false;
+        manualPricesHint.textContent = String(
+          ex.message || ex || "Ошибка списка"
+        );
+        manualPricesHint.className = "hint warn";
+      }
+    } finally {
+      if (seq === manualPricesSeq) {
+        manualPricesBusy = false;
+        if (manualPricesToggle) manualPricesToggle.disabled = false;
+        if (manualPricesMore) manualPricesMore.disabled = false;
+      }
+    }
+  }
+
+  function bindManualPriceControls(article, listingRow) {
+    const input = document.getElementById("manual-price-input");
+    const saveBtn = document.getElementById("manual-price-save");
+    const clearBtn = document.getElementById("manual-price-clear");
+    const priceEl = listingsCard && listingsCard.querySelector(".check-price");
+    if (!input || !saveBtn || !clearBtn) return;
+
+    function setBusy(on) {
+      saveBtn.disabled = !!on;
+      clearBtn.disabled = !!on;
+      input.disabled = !!on;
+    }
+
+    function showHint(text, cls) {
+      if (!listingsHint) return;
+      listingsHint.hidden = false;
+      listingsHint.textContent = text;
+      listingsHint.className = cls || "hint";
+    }
+
+    function setShownPrice(value) {
+      if (!priceEl) return;
+      if (value == null || value === "") {
+        priceEl.textContent = "цена не найдена";
+        priceEl.className = "check-price missing";
+        return;
+      }
+      priceEl.textContent = formatPriceNum(value) + " ₽";
+      priceEl.className = "check-price";
+    }
+
+    saveBtn.addEventListener("click", async function () {
+      const raw = String(input.value || "").trim();
+      if (!raw) {
+        showHint("Введите цену или нажмите Сбросить", "hint warn");
+        return;
+      }
+      setBusy(true);
+      try {
+        const data = await saveManualPrice(article, Number(raw), false);
+        const saved =
+          data && data.manual_price != null ? data.manual_price : Number(raw);
+        input.value = formatPriceNum(saved);
+        if (listingRow) listingRow.manual_price = saved;
+        setShownPrice(saved);
+        showHint("Цена " + article + " сохранена", "hint ok");
+      } catch (err) {
+        showHint(String(err.message || err), "hint warn");
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    clearBtn.addEventListener("click", async function () {
+      setBusy(true);
+      try {
+        await saveManualPrice(article, null, true);
+        input.value = "";
+        if (listingRow) listingRow.manual_price = null;
+        const fallback =
+          listingRow && listingRow.calculated_price != null
+            ? listingRow.calculated_price
+            : listingRow && listingRow.incoming != null
+              ? listingRow.incoming
+              : null;
+        setShownPrice(fallback);
+        showHint("Ручная цена снята", "hint ok");
+      } catch (err) {
+        showHint(String(err.message || err), "hint warn");
+      } finally {
+        setBusy(false);
+      }
+    });
+  }
+
   function detectProductKind(lookupBody, listingRow) {
     const fromListing = listingRow && listingRow.kind;
     const fromLookup = lookupBody && lookupBody.kind;
@@ -715,13 +981,39 @@
     } else if (found) {
       lines.push('<p class="check-price missing">цена не найдена</p>');
     }
+    const calcShown = listingRow ? formatPriceNum(listingRow.calculated_price) : "";
+    if (calcShown) {
+      lines.push('<p class="check-calc">Расчёт: ' + calcShown + "</p>");
+    }
     const meta = [];
     if (qty) meta.push("склад " + qty);
     if (photoCount != null) {
       meta.push(photoCount === 0 ? "без фото" : "фото " + photoCount);
     }
+    if (listingRow && listingRow.incoming != null) {
+      const incoming = formatPriceNum(listingRow.incoming);
+      if (incoming) meta.push("вход. " + incoming);
+    }
+    if (listingRow && listingRow.price_rule) meta.push(listingRow.price_rule);
     if (meta.length) {
       lines.push('<p class="check-meta">' + meta.join(" · ") + "</p>");
+    }
+
+    if (found && art) {
+      const manualVal = listingRow ? formatPriceNum(listingRow.manual_price) : "";
+      lines.push(
+        '<div class="manual-price">' +
+          '<label class="manual-price-field">' +
+          "<span>Ручная</span>" +
+          '<input id="manual-price-input" type="number" inputmode="numeric" min="1" step="10" placeholder="авто"' +
+          (manualVal ? ' value="' + manualVal + '"' : "") +
+          ">" +
+          "</label>" +
+          '<div class="manual-price-actions">' +
+          '<button type="button" id="manual-price-save">Сохранить</button>' +
+          '<button type="button" class="secondary" id="manual-price-clear">Сбросить</button>' +
+          "</div></div>"
+      );
     }
 
     const thumbs = photoItems || [];
@@ -749,6 +1041,7 @@
     listingsCard.innerHTML = lines.join("");
     listingsCard.hidden = false;
     attachLazyThumbs(listingsCard);
+    bindManualPriceControls(art, listingRow);
     const go = document.getElementById("listings-to-upload");
     if (go) {
       go.addEventListener("click", () => {
@@ -1150,6 +1443,7 @@
       listingsHint.textContent = "Введите артикул и нажмите «Проверить»";
       listingsHint.className = "hint";
     }
+    clearManualPricesPanel();
     photosList.innerHTML = "";
     storePrefix = "";
     photosFilterFolder = "";
@@ -1229,6 +1523,28 @@
         e.preventDefault();
         if (!listingsBusy) checkListingArticle();
       }
+    });
+  }
+  if (manualPricesToggle) {
+    manualPricesToggle.addEventListener("click", () => {
+      if (manualPricesBusy) return;
+      loadManualPrices({ append: false });
+    });
+  }
+  if (manualPricesMore) {
+    manualPricesMore.addEventListener("click", () => {
+      if (manualPricesBusy || !manualPricesHasMore) return;
+      loadManualPrices({ append: true });
+    });
+  }
+  if (manualPricesList) {
+    manualPricesList.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-article]");
+      if (!btn) return;
+      const art = String(btn.getAttribute("data-article") || "").trim();
+      if (!art || listingsBusy) return;
+      if (listingsArticle) listingsArticle.value = art;
+      checkListingArticle();
     });
   }
   photosApply.addEventListener("click", () => {

@@ -567,6 +567,38 @@ button.secondary {
   color: var(--warn);
 }
 
+.check-calc {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.manual-price {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.1rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--border);
+}
+
+.manual-price-field span {
+  font-size: 0.9rem;
+}
+
+.manual-price-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+}
+
+#manual-price-save,
+#manual-price-clear {
+  width: 100%;
+  min-height: var(--touch);
+}
+
 .check-meta {
   margin: 0;
   font-size: 0.85rem;
@@ -604,6 +636,70 @@ button.secondary {
   width: 100%;
   margin-top: 0.15rem;
   min-height: var(--touch);
+}
+
+.manual-prices-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-top: 0.35rem;
+}
+
+#manual-prices-toggle,
+#manual-prices-more {
+  width: 100%;
+  min-height: var(--touch);
+}
+
+.manual-prices-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  max-height: min(40dvh, 18rem);
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.manual-prices-list > li {
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.manual-prices-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 0.55rem;
+  align-items: baseline;
+  text-align: left;
+  min-height: var(--touch);
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--input-bg);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.manual-prices-art {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.manual-prices-price {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.manual-prices-date {
+  font-size: 0.78rem;
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 .photos-filters {
@@ -712,7 +808,9 @@ button.secondary {
 
   .pick-btn,
   #listings-check,
-  #photos-apply {
+  #photos-apply,
+  #manual-prices-toggle,
+  #manual-prices-more {
     width: 100%;
   }
 

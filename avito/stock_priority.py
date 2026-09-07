@@ -1,6 +1,6 @@
 """Каскад базовой цены по реестру ERP (П2–П6). П1 — Google в merge_rows.
 
-Уфа/Москва САМ МБ входят как price×0.9 и сравниваются с другими: берётся min.
+Уфа/Москва САМ МБ входят как price×0.95 и сравниваются с другими: берётся min.
 """
 from __future__ import annotations
 
@@ -126,8 +126,8 @@ class StockPriorityConfig:
     supplier_ufa: str = "Сам МБ Уфа"
     supplier_moscow: str = "Сам МБ Москва"
     ushk_prefix: str = "УШК"
-    ufa_multiplier: float = 0.9
-    moscow_multiplier: float = 0.9
+    ufa_multiplier: float = 0.95
+    moscow_multiplier: float = 0.95
     excluded_suppliers: frozenset[str] = DEFAULT_EXCLUDED_SUPPLIERS
     allowed_suppliers: frozenset[str] = DEFAULT_ALLOWED_SUPPLIERS
 
@@ -338,7 +338,7 @@ def resolve_register_article(
     lines: list[RegisterLine],
     cfg: StockPriorityConfig,
 ) -> PriorityResult | None:
-    """Базовая цена: min среди кандидатов (Уфа/Москва ×0.9 и остальные как есть)."""
+    """Базовая цена: min среди кандидатов (Уфа/Москва ×0.95 и остальные как есть)."""
     active = [
         line
         for line in lines

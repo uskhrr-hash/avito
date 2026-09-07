@@ -38,8 +38,8 @@ stock_sources:
     # Москва: только П4 (с УШК и qty>moscow_min); в П6 не участвует
     supplier_moscow: Сам МБ Москва
     ushk_prefix: УШК
-    ufa_multiplier: 0.9
-    moscow_multiplier: 0.9
+    ufa_multiplier: 0.95
+    moscow_multiplier: 0.95
     excluded_suppliers:
       - Сам МБ прочие
       - Вектра Екб

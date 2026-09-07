@@ -421,8 +421,8 @@ def _load_stock_sources(raw: dict) -> StockSourcesSettings:
         db_supplier_ufa=str(d_raw.get("supplier_ufa", "Сам МБ Уфа")).strip(),
         db_supplier_moscow=str(d_raw.get("supplier_moscow", "Сам МБ Москва")).strip(),
         db_ushk_prefix=str(d_raw.get("ushk_prefix", "УШК")).strip(),
-        db_ufa_multiplier=float(d_raw.get("ufa_multiplier", 0.9)),
-        db_moscow_multiplier=float(d_raw.get("moscow_multiplier", 0.9)),
+        db_ufa_multiplier=float(d_raw.get("ufa_multiplier", 0.95)),
+        db_moscow_multiplier=float(d_raw.get("moscow_multiplier", 0.95)),
         db_excluded_suppliers=tuple(str(x).strip() for x in excluded if str(x).strip()),
         db_allowed_suppliers=tuple(str(x).strip() for x in allowed if str(x).strip()),
     )

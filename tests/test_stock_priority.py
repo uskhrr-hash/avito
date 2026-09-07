@@ -26,22 +26,22 @@ class TestStockPriority(unittest.TestCase):
         lines = [
             RegisterLine("100", "Tire A", "УШК Менделеева", 3100, 8),
             RegisterLine("100", "Tire A", "Сам МБ Уфа", 3000, 6),
-            RegisterLine("100", "Tire A", "Колесо", 2800, 20),
+            RegisterLine("100", "Tire A", "Колесо", 2900, 20),
         ]
         result = resolve_register_article("100", "Tire A", lines, self.cfg)
         assert result is not None
         self.assertEqual(result.priority, "p2")
-        self.assertEqual(result.base_price, 2700.0)
+        self.assertEqual(result.base_price, 2850.0)
 
     def test_p3_ufa_only(self):
         lines = [
             RegisterLine("100", "Tire A", "Сам МБ Уфа", 3000, 6),
-            RegisterLine("100", "Tire A", "Колесо", 2800, 20),
+            RegisterLine("100", "Tire A", "Колесо", 2900, 20),
         ]
         result = resolve_register_article("100", "Tire A", lines, self.cfg)
         assert result is not None
         self.assertEqual(result.priority, "p3")
-        self.assertEqual(result.base_price, 2700.0)
+        self.assertEqual(result.base_price, 2850.0)
 
     def test_p4_moscow_and_ushk(self):
         lines = [
@@ -51,7 +51,7 @@ class TestStockPriority(unittest.TestCase):
         result = resolve_register_article("100", "Tire A", lines, self.cfg)
         assert result is not None
         self.assertEqual(result.priority, "p4")
-        self.assertEqual(result.base_price, 2880.0)
+        self.assertEqual(result.base_price, 3040.0)
 
     def test_p5_ushk_without_moscow_over_40(self):
         lines = [

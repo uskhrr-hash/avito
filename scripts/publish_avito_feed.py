@@ -73,6 +73,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Не подмешивать error_* из последнего отчёта в skip_ids",
     )
+    p.add_argument(
+        "--full-catalog-replace",
+        action="store_true",
+        help="Только new+photo XML, без merge с текущим autoload.xml (restore)",
+    )
     return p.parse_args()
 
 
@@ -259,18 +264,11 @@ def _run_api_sync(app, config_path: Path, *, dry_run: bool) -> int:
         schema = app.stock_db.schema_sql
         if not schema.is_absolute():
             schema = config_path.parent / schema
-    manuals: dict[str, float] = {}
     try:
-        from avito.stock_db import (
-            load_avito_ids_map,
-            load_listings,
-            load_manual_prices_map,
-            stock_connection,
-        )
+        from avito.stock_db import load_avito_ids_map, load_listings, stock_connection
 
         with stock_connection(db_path, schema_path=schema) as conn:
             ids_from_csv = {**ids_from_csv, **load_avito_ids_map(conn)}
-            manuals = load_manual_prices_map(conn)
             for row in load_listings(conn):
                 if row.avito_id:
                     ids_from_csv[row.listing_id] = row.avito_id
@@ -288,7 +286,6 @@ def _run_api_sync(app, config_path: Path, *, dry_run: bool) -> int:
         app.stores,
         avito_ids,
         max_listing_quantity=app.autoload.max_listing_quantity,
-        manual_prices=manuals,
     )
     if skip_ids:
         before = len(items)
@@ -524,12 +521,32 @@ def main() -> int:
     skip_path = default_skip_path(ROOT)
     skip_ids = load_skip_ids(skip_path)
     if skip_ids:
-        LOG.info("feed_skip: %s Id из %s", len(skip_ids), skip_path)
+        LOG.info(
+            "feed_skip: %s Id (только API price/stock, не XML) из %s",
+            len(skip_ids),
+            skip_path,
+        )
+    # Avito = полный каталог: diff-only new/photo без базы срезает витрину (removed_from_file).
+    merge_sources = list(publish_sources)
+    if args.full_catalog_replace:
+        if target.is_file():
+            LOG.info(
+                "full-catalog-replace: база %s (%s объявлений) не мержится",
+                target.name,
+                _count_ads(target),
+            )
+    elif target.is_file() and merge_sources:
+        baseline_n = _count_ads(target)
+        merge_sources = [target] + merge_sources
+        LOG.info(
+            "merge XML: база %s объявлений из %s + дельта из %s файлов",
+            baseline_n,
+            target.name,
+            len(publish_sources),
+        )
     # Пишем во временный файл — пустой merge не затирает публичный фид
     tmp_target = target.with_suffix(target.suffix + ".tmp")
-    row_count = merge_listing_xml_feeds(
-        publish_sources, tmp_target, skip_ids=skip_ids
-    )
+    row_count = merge_listing_xml_feeds(merge_sources, tmp_target)
     LOG.info(
         "XML-фид: новых=%s, обновление фото=%s, всего=%s объявлений → %s",
         new_count,
@@ -540,12 +557,35 @@ def main() -> int:
     if row_count <= 0:
         if tmp_target.is_file():
             tmp_target.unlink(missing_ok=True)
-        LOG.info(
-            "После skip_ids фид пуст — публичный XML не трогаем, upload пропущен"
+        LOG.info("После merge фид пуст — публичный XML не трогаем, upload пропущен")
+        return sync_rc
+    listings_db_n = 0
+    try:
+        from avito.stock_db import stock_connection
+
+        db_path = ROOT / "data" / "avito_stock.db"
+        schema = ROOT / "sql" / "avito_stock_sqlite.sql"
+        if db_path.is_file():
+            with stock_connection(db_path, schema_path=schema) as conn:
+                row = conn.execute("SELECT COUNT(*) AS n FROM listings").fetchone()
+                listings_db_n = int(row["n"] if row else 0)
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("listings count: %s", exc)
+
+    if listings_db_n > 0 and row_count < int(listings_db_n * 0.85):
+        if tmp_target.is_file():
+            tmp_target.unlink(missing_ok=True)
+        LOG.error(
+            "Фид %s объявлений < 85%% listings (%s) — публичный XML не трогаем, upload отменён",
+            row_count,
+            listings_db_n,
         )
         return sync_rc
+
     tmp_target.replace(target)
     LOG.info("Записано (%s байт)", target.stat().st_size)
+    if listings_db_n:
+        LOG.info("listings SQLite: %s (фид %s)", listings_db_n, row_count)
 
     secrets_path = app.stock_sources.secrets_file
     if not secrets_path.is_absolute():
@@ -563,29 +603,11 @@ def main() -> int:
                 skip_ids, added = merge_skip_ids(skip_path, harvested)
                 if added:
                     LOG.info(
-                        "feed_skip: +%s Id из отчёта upload_id=%s (всего %s)",
+                        "feed_skip: +%s Id из отчёта upload_id=%s (всего %s, XML не режем)",
                         added,
                         hid,
                         len(skip_ids),
                     )
-                    row_count2 = merge_listing_xml_feeds(
-                        publish_sources, tmp_target, skip_ids=skip_ids
-                    )
-                    if row_count2 > 0:
-                        tmp_target.replace(target)
-                        row_count = row_count2
-                        LOG.info(
-                            "XML-фид пересобран с учётом skip: %s объявлений → %s",
-                            row_count,
-                            target,
-                        )
-                    else:
-                        if tmp_target.is_file():
-                            tmp_target.unlink(missing_ok=True)
-                        LOG.info(
-                            "После harvest skip фид пуст — оставляем предыдущий XML (%s)",
-                            row_count,
-                        )
         except Exception as exc:  # noqa: BLE001
             LOG.warning("feed_skip harvest: %s", exc)
     else:
@@ -593,6 +615,8 @@ def main() -> int:
         # Пометить текущий last upload как уже учтённый, чтобы следующий timer
         # не вернул старые fail Id после ручного clear.
         try:
+            from avito.avito_api import get_last_successful_upload
+
             last = get_last_successful_upload(client)
             rid = last.get("upload_id") or last.get("report_id")
             if rid:
@@ -606,7 +630,7 @@ def main() -> int:
             LOG.warning("feed_skip meta: %s", exc)
 
     if row_count <= 0:
-        LOG.info("После skip_ids фид пуст — upload пропущен")
+        LOG.info("После merge фид пуст — upload пропущен")
         return sync_rc
 
     profile = get_autoload_profile(client)

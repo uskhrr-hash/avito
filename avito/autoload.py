@@ -25,8 +25,35 @@ LOG = logging.getLogger(__name__)
 DATA_START_ROW = 5
 HEADER_ROW = 2
 MAX_AVITO_DESCRIPTION_LEN = 7500
-# В шаблоне Авито «Количество» — из справочника («за N шт.»), не остаток на складе.
+# XML Quantity: enum Avito «за N шт.» — за сколько штук указана Price. Остаток — Stock API / описание.
 AUTOLOAD_PRICE_QUANTITY = "за 1 шт."
+
+
+def normalize_autoload_price_quantity(value: str | None) -> str:
+    """Совместимость со stock_db на VPS (то же, что format_autoload_quantity)."""
+    return format_autoload_quantity(value)
+
+
+def format_autoload_quantity(value: str | None) -> str:
+    """Нормализовать Quantity для XML (enum: за 1 шт. … за 8 шт., не целое «1»)."""
+    import re
+
+    s = str(value or "").strip()
+    if not s:
+        return AUTOLOAD_PRICE_QUANTITY
+    low = s.lower().replace("ё", "е")
+    m_enum = re.match(r"^за\s+(\d+)\s+шт\.?$", low)
+    if m_enum:
+        n = int(m_enum.group(1))
+        if 1 <= n <= 8:
+            return f"за {n} шт."
+    if low in ("за 1 шт.", "за 1 шт", "1 шт.", "по 1 шт.", "1"):
+        return AUTOLOAD_PRICE_QUANTITY
+    if s.isdigit():
+        n = int(s)
+        if 1 <= n <= 8:
+            return f"за {n} шт."
+    return AUTOLOAD_PRICE_QUANTITY
 
 _XLSX_GONE = (
     "Excel/openpyxl удалён из battle path. Используйте listings SQLite + XML "
@@ -152,14 +179,10 @@ class _SafeDict(dict):
     def __missing__(self, key):
         return ""
 
-def _availability_headline(ushk_in_stock: bool, *, product_kind: str = "tire") -> str:
-    """Заголовок наличия: шины / диски — по kind, не по шаблону шин."""
-    kind = str(product_kind or "tire").strip().lower()
-    is_wheel = kind in ("wheel", "wheels", "диск", "диски", "rim", "rims")
-    noun = "Диски" if is_wheel else "Шины"
+def _availability_headline(ushk_in_stock: bool) -> str:
     if ushk_in_stock:
-        return f"{noun} в наличии!"
-    return f"{noun} под заказ 1-2 дня"
+        return "Шины в наличии!"
+    return "Шины под заказ 1-2 дня"
 
 def _posting_ushk_in_stock(post_row) -> bool:
     if post_row is None:
@@ -281,8 +304,6 @@ def _format_description(
     store_defaults: dict[str, str],
     ushk_in_stock: bool = False,
     sam_mb_cash_price: bool = False,
-    product_kind: str = "tire",
-    fitment_cars: str = "",
 ) -> str:
     payload = _SafeDict(
         nomenclature=nomenclature,
@@ -290,12 +311,9 @@ def _format_description(
         price=str(price),
         price_human=_format_price(price),
         quantity=quantity,
-        availability_headline=_availability_headline(
-            ushk_in_stock, product_kind=product_kind
-        ),
+        availability_headline=_availability_headline(ushk_in_stock),
         payment_terms=_payment_terms(sam_mb_cash_price),
         model_description=model_description,
-        fitment_cars=fitment_cars or "",
         store_pitch=store_pitch or "",
         contact_person=store_defaults.get("contact_person", ""),
         phone=store_defaults.get("phone", ""),

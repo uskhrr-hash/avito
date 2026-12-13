@@ -87,10 +87,7 @@ class AutoloadSettings:
     shinaufa_model_photos_base: str = "https://shinaufa.ru/images/large/tyres"
     shinaufa_model_photos_wheels_base: str = "https://shinaufa.ru/images/large/wheels"
     shinaufa_model_photo_cache: Path | None = None
-    shinaufa_model_photo_index: Path | None = None
     shinaufa_model_photo_timeout_sec: float = 5.0
-    shinaufa_model_photo_rate_limit_sec: float = 0.05
-    shinaufa_model_photo_live_fetch: bool = False
     # Desktop / legacy
     image_mode: str = "server_https"
     yandex_disk_root: str = "Авито"
@@ -143,7 +140,7 @@ class AvitoSyncSettings:
     # Час локальной TZ (Asia/Yekaterinburg), с которого разрешён daily full refresh
     full_ids_daily_hour: int = 3
     # XML photo_updates: только изменившиеся (fingerprint)
-    photo_updates_diff_only: bool = False
+    photo_updates_diff_only: bool = True
     force_full_photo_updates: bool = False
 
 
@@ -183,11 +180,6 @@ class WheelsSettings:
     Disable: wheels.enabled: false
     Publish gate: wheels.include_in_publish: false (default) — generate but don't
     push wheels into live Avito publish feeds / close tires accidentally.
-
-    Pilot gate (safe with include_in_publish=false):
-      publish_ids: [md_…, …] — only these wheel listing/article ids enter publish XML
-      publish_limit: N — cap wheels when include_in_publish=true (ignored if publish_ids set)
-    Tires are never filtered by these gates.
     """
 
     enabled: bool = True
@@ -197,8 +189,6 @@ class WheelsSettings:
     include_in_publish: bool = False
     skip_without_photos: bool = False
     description_html: str = ""
-    publish_ids: tuple[str, ...] = ()
-    publish_limit: int | None = None
 
 
 @dataclass
@@ -320,18 +310,6 @@ def _load_wheels(raw: dict) -> WheelsSettings:
     types = tuple(str(x).strip() for x in types_raw if str(x).strip())
     if not types:
         types = ("1", "2", "3")
-    ids_raw = raw.get("publish_ids") or []
-    if isinstance(ids_raw, str):
-        ids_raw = [ids_raw]
-    publish_ids = tuple(
-        str(x).strip() for x in ids_raw if str(x).strip()
-    )
-    limit_raw = raw.get("publish_limit", None)
-    publish_limit: int | None
-    if limit_raw is None or str(limit_raw).strip() == "":
-        publish_limit = None
-    else:
-        publish_limit = max(0, int(limit_raw))
     return WheelsSettings(
         enabled=bool(raw.get("enabled", True)),
         types=types,
@@ -341,8 +319,6 @@ def _load_wheels(raw: dict) -> WheelsSettings:
         include_in_publish=bool(raw.get("include_in_publish", False)),
         skip_without_photos=bool(raw.get("skip_without_photos", False)),
         description_html=str(raw.get("description_html", "") or ""),
-        publish_ids=publish_ids,
-        publish_limit=publish_limit,
     )
 
 
@@ -533,20 +509,8 @@ def _load_autoload(raw: dict) -> AutoloadSettings:
                 "data/shinaufa_model_photo_cache.json",
             )
         ),
-        shinaufa_model_photo_index=_optional_path(
-            raw.get(
-                "shinaufa_model_photo_index",
-                "data/shinaufa_photo_index.sqlite",
-            )
-        ),
         shinaufa_model_photo_timeout_sec=float(
             raw.get("shinaufa_model_photo_timeout_sec", 5)
-        ),
-        shinaufa_model_photo_rate_limit_sec=float(
-            raw.get("shinaufa_model_photo_rate_limit_sec", 0.05)
-        ),
-        shinaufa_model_photo_live_fetch=bool(
-            raw.get("shinaufa_model_photo_live_fetch", False)
         ),
         image_mode=str(raw.get("image_mode", "server_https") or "server_https"),
         yandex_disk_root=str(raw.get("yandex_disk_root", "Авито") or "Авито"),
@@ -572,17 +536,15 @@ def _load_avito_sync(raw: dict) -> AvitoSyncSettings:
             1, int(raw.get("full_ids_min_interval_hours", 24))
         ),
         full_ids_daily_hour=max(0, min(int(raw.get("full_ids_daily_hour", 3)), 23)),
-        photo_updates_diff_only=bool(raw.get("photo_updates_diff_only", False)),
+        photo_updates_diff_only=bool(raw.get("photo_updates_diff_only", True)),
         force_full_photo_updates=bool(raw.get("force_full_photo_updates", False)),
     )
 
 
 def _load_photo_upload(raw: dict) -> PhotoUploadSettings:
-    mount = str(raw.get("public_mount_path", "/")).strip() or "/"
+    mount = str(raw.get("public_mount_path", "/photo")).strip() or "/photo"
     if not mount.startswith("/"):
         mount = f"/{mount}"
-    # Root "/" is valid (Photo v2 at domain root); do not coerce to /photo.
-    mount_norm = mount.rstrip("/") or "/"
     db_raw = str(raw.get("db_path", "data/photo_upload.db")).strip() or "data/photo_upload.db"
     contrib = str(raw.get("contributors_prefix", "contributors")).strip() or "contributors"
     shops_raw = raw.get("contributor_shops") or []
@@ -592,10 +554,10 @@ def _load_photo_upload(raw: dict) -> PhotoUploadSettings:
     return PhotoUploadSettings(
         enabled=bool(raw.get("enabled", False)),
         host=str(raw.get("host", "127.0.0.1")),
-        port=int(raw.get("port", 8766)),
+        port=int(raw.get("port", 8765)),
         session_max_age_hours=int(raw.get("session_max_age_hours", 72)),
         max_upload_mb=int(raw.get("max_upload_mb", 12)),
-        public_mount_path=mount_norm,
+        public_mount_path=mount.rstrip("/") or "/photo",
         db_path=Path(db_raw),
         contributors_prefix=contrib,
         points_per_photo=max(0, int(raw.get("points_per_photo", 10))),

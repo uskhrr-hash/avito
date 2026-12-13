@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Avito chat sandbox — Шинный Центр №1</title>
+  <style>
+    :root {
+      --bg: #f3f1ec;
+      --panel: #fffcf7;
+      --ink: #1c1a17;
+      --muted: #5c574e;
+      --line: #d8d2c6;
+      --accent: #2f5d4a;
+      --accent-ink: #f4faf7;
+      --warn: #8a4b12;
+      --warn-bg: #f6e8d8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Segoe UI", "Trebuchet MS", sans-serif;
+      color: var(--ink);
+      background:
+        radial-gradient(ellipse at 10% 0%, #e7efe9 0%, transparent 45%),
+        radial-gradient(ellipse at 90% 10%, #efe6d8 0%, transparent 40%),
+        var(--bg);
+    }
+    .wrap {
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 1.5rem 1rem 2rem;
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+    header h1 {
+      margin: 0 0 0.25rem;
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    header p {
+      margin: 0 0 1rem;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+    .ctx {
+      display: flex;
+      gap: 0.5rem;
+      margin-bottom: 0.65rem;
+      align-items: center;
+    }
+    .ctx label {
+      font-size: 0.85rem;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .ctx input {
+      flex: 1;
+      max-width: 220px;
+      padding: 0.45rem 0.65rem;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      font: inherit;
+      background: #fff;
+    }
+    #log {
+      flex: 1;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      padding: 1rem;
+      overflow-y: auto;
+      min-height: 320px;
+      max-height: calc(100vh - 260px);
+    }
+    .msg {
+      margin: 0 0 0.85rem;
+      line-height: 1.45;
+      white-space: pre-wrap;
+    }
+    .msg .who {
+      display: block;
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin-bottom: 0.2rem;
+    }
+    .msg.bot .bubble { border-left: 3px solid var(--accent); padding-left: 0.65rem; }
+    .msg.user .bubble { border-left: 3px solid var(--line); padding-left: 0.65rem; }
+    .meta {
+      margin-top: 0.35rem;
+      font-size: 0.8rem;
+      color: var(--warn);
+      background: var(--warn-bg);
+      display: inline-block;
+      padding: 0.15rem 0.45rem;
+      border-radius: 2px;
+    }
+    .meta.ok {
+      color: var(--accent);
+      background: #e4efe9;
+    }
+    form {
+      display: flex;
+      gap: 0.5rem;
+      margin-top: 0.85rem;
+    }
+    input[type="text"] {
+      flex: 1;
+      padding: 0.7rem 0.8rem;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      font: inherit;
+      background: #fff;
+    }
+    button {
+      padding: 0.7rem 1rem;
+      border: 0;
+      border-radius: 4px;
+      background: var(--accent);
+      color: var(--accent-ink);
+      font: inherit;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.55; cursor: wait; }
+    .err { color: #8a1f1f; margin-top: 0.5rem; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Шинный Центр №1 — песочница Avito</h1>
+      <p>Локальный чат по FAQ + снимок склада. Ответы не уходят на Avito.</p>
+    </header>
+    <div class="ctx">
+      <label for="article">Артикул</label>
+      <input id="article" type="text" inputmode="numeric" placeholder="напр. 10140 или md_10140" autocomplete="off">
+    </div>
+    <div id="log" aria-live="polite"></div>
+    <form id="f" autocomplete="off">
+      <input id="q" type="text" placeholder="Сообщение покупателя…" required>
+      <button type="submit" id="send">Отправить</button>
+    </form>
+    <div class="err" id="err" hidden></div>
+  </div>
+  <script>
+    const log = document.getElementById("log");
+    const form = document.getElementById("f");
+    const input = document.getElementById("q");
+    const articleInput = document.getElementById("article");
+    const send = document.getElementById("send");
+    const err = document.getElementById("err");
+    const history = [];
+    let stickyArticle = "";
+
+    function extractArticleFromText(text) {
+      if (!text) return "";
+      const pref = text.match(/\b(?:md|pg)_(\d{4,7})\b/i);
+      if (pref) return pref[1];
+      // Prefer explicit арт. / [арт. N] / артикул over bare leading digits (Avito ad id)
+      const labeled = text.match(
+        /(?:\[\s*)?(?:артикул|article|арт\.?)\s*[:=.]?\s*(?:md_|pg_)?(\d{4,7})\b/i
+      );
+      if (labeled) return labeled[1];
+      const bare = String(text).trim().match(/^(?:md_|pg_)?(\d{4,7})$/i);
+      if (bare) return bare[1];
+      return "";
+    }
+
+    function addMsg(role, text, meta) {
+      const div = document.createElement("div");
+      div.className = "msg " + (role === "user" ? "user" : "bot");
+      const who = document.createElement("span");
+      who.className = "who";
+      who.textContent = role === "user" ? "Покупатель" : "Бот";
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      bubble.textContent = text;
+      div.appendChild(who);
+      div.appendChild(bubble);
+      if (meta) {
+        const m = document.createElement("div");
+        m.className = "meta" + (meta.escalate ? "" : " ok");
+        let t = meta.escalate
+          ? "escalate: да — " + (meta.reason || "")
+          : "escalate: нет — " + (meta.reason || "");
+        if (meta.article) t += " | арт. " + meta.article;
+        m.textContent = t;
+        div.appendChild(m);
+      }
+      log.appendChild(div);
+      log.scrollTop = log.scrollHeight;
+    }
+
+    function looksLikeBrandSizeQuery(text) {
+      if (!text) return false;
+      const t = String(text);
+      // size-like: 195/65, 195 65 15, R15, на 15
+      return (
+        /\d{2,3}\s*[\/\-]\s*\d{2}/.test(t) ||
+        /\d{2,3}\s+\d{2}(?:\s+\d{2})?/.test(t) ||
+        /\bR\s*\d{2}\b/i.test(t) ||
+        /\bна\s+\d{2}\b/i.test(t)
+      );
+    }
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      err.hidden = true;
+      const message = input.value.trim();
+      if (!message) return;
+      const fromMsg = extractArticleFromText(message);
+      const fromField = articleInput.value.trim();
+      // Brand+size must not silently reuse a stale sticky (UI used to show
+      // «[арт. N]» while API searched brand+size → mismatch with 59880 vs 13347).
+      const brandSizeHint = looksLikeBrandSizeQuery(message) && !fromMsg;
+      const article = fromMsg || (brandSizeHint ? "" : (fromField || stickyArticle));
+      if (article && articleInput.value.trim() !== article) {
+        articleInput.value = article;
+      }
+      if (article) stickyArticle = article;
+      // Only show [арт. N] when typed in the message (labeled/bare)
+      const displayArt = fromMsg || "";
+      addMsg("user", message + (displayArt ? "  [арт. " + displayArt + "]" : ""));
+      input.value = "";
+      send.disabled = true;
+      try {
+        const body = { message, history };
+        if (article) {
+          body.article = article;
+          body.listing_context = "article=" + article;
+        }
+        const res = await fetch("api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || ("HTTP " + res.status));
+        }
+        const fromBotReply = extractArticleFromText(data.reply || "");
+        if (data.article) {
+          stickyArticle = String(data.article);
+          articleInput.value = stickyArticle;
+        } else if (fromBotReply) {
+          stickyArticle = fromBotReply;
+          articleInput.value = stickyArticle;
+        } else if (article) {
+          stickyArticle = article;
+        }
+        addMsg("bot", data.reply, {
+          escalate: data.escalate,
+          reason: data.reason,
+          article: data.article || fromBotReply || article || "",
+        });
+        history.push({ role: "user", content: message });
+        history.push({ role: "assistant", content: data.reply });
+      } catch (ex) {
+        err.textContent = String(ex.message || ex);
+        err.hidden = false;
+      } finally {
+        send.disabled = false;
+        input.focus();
+      }
+    });
+  </script>
+</body>
+</html>

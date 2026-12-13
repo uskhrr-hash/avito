@@ -38,46 +38,10 @@ def parse_args() -> argparse.Namespace:
 def _feed_xml_path(path: Path | None) -> Path | None:
     if path is None:
         return None
-    path = Path(path)
-    if path.suffix.lower() != ".xml":
-        return path.with_suffix(".xml")
-    return path
-
-
-def _norm_id(value: object) -> str:
-    return str(value or "").strip()
-
-
-def _is_wheel_row(row, product_type: str) -> bool:
-    pt = _norm_id(getattr(row, "product_type", "") or "")
-    return pt == product_type or pt == "Диски"
-
-
-def _gate_wheel_publish_rows(rows: list, wheels_cfg) -> tuple[list, int]:
-    """Keep all tires; apply publish_ids / include_in_publish / publish_limit to wheels."""
-    allow = {_norm_id(x) for x in (getattr(wheels_cfg, "publish_ids", ()) or ()) if _norm_id(x)}
-    include_all = bool(getattr(wheels_cfg, "include_in_publish", False))
-    limit = getattr(wheels_cfg, "publish_limit", None)
-    product_type = _norm_id(getattr(wheels_cfg, "product_type", "Диски") or "Диски") or "Диски"
-
-    out: list = []
-    wheels_kept = 0
-    for row in rows:
-        if not _is_wheel_row(row, product_type):
-            out.append(row)
-            continue
-        lid = _norm_id(getattr(row, "listing_id", ""))
-        art = _norm_id(getattr(row, "article_id", ""))
-        if allow:
-            if lid not in allow and art not in allow:
-                continue
-        elif not include_all:
-            continue
-        if limit is not None and wheels_kept >= int(limit):
-            continue
-        out.append(row)
-        wheels_kept += 1
-    return out, wheels_kept
+    p = Path(path)
+    if p.suffix.lower() != ".xml":
+        return p.with_suffix(".xml")
+    return p
 
 
 def _prepare_photos(app_cfg, cfg, stores) -> None:
@@ -395,46 +359,57 @@ def main() -> int:
         if stats.get("missing_models"):
             replace_missing_models(conn, stats["missing_models"])
 
-        # Avito autoload XML = FULL catalog replace (missing Ids → removed_from_file).
-        # NEVER shrink photo_rows before write_listing_feeds / publish.
-        # photo_updates_diff_only used to filter here and wiped ~2800 ads (2026-08-12).
+        sync_cfg = app_cfg.avito_sync
+        if not bool(getattr(sync_cfg, "photo_updates_diff_only", True)):
+            built_all = list(stats.get("all_rows") or [])
+            stats["new_rows"] = [r for r in built_all if not str(r.avito_id or "").strip()]
+            stats["photo_rows"] = [r for r in built_all if str(r.avito_id or "").strip()]
+            stats["new_count"] = len(stats["new_rows"])
+            stats["photo_updates_count"] = len(stats["photo_rows"])
+            LOG.info(
+                "photo_updates_diff_only=false: полный split new=%s photo=%s (из listings)",
+                stats["new_count"],
+                stats["photo_updates_count"],
+            )
+
+        # Diff-only photo_updates
         photo_rows = list(stats.get("photo_rows") or [])
         photo_skipped = 0
-        sync_cfg = app_cfg.avito_sync
-        if bool(getattr(sync_cfg, "photo_updates_diff_only", False)):
-            LOG.warning(
-                "avito_sync.photo_updates_diff_only ignored for XML feed "
-                "(Avito full-replace). Keeping full photo_rows=%s in feed.",
-                len(photo_rows),
+        if photo_rows and bool(getattr(sync_cfg, "photo_updates_diff_only", True)):
+            from avito.build_listings import (
+                filter_photo_update_rows,
+                listing_content_fingerprint,
             )
-            # Optional: measure how many would have been delta-only (metrics only).
-            try:
-                from avito.build_listings import filter_photo_update_rows
-                from avito.stock_db import (
-                    load_sync_state_by_listing,
-                    load_sync_state_map,
-                )
+            from avito.stock_db import (
+                load_sync_state_by_listing,
+                load_sync_state_map,
+                mark_sync_photos,
+            )
 
-                state_avito = load_sync_state_map(conn)
-                state_lid = load_sync_state_by_listing(conn)
-                _delta, photo_skipped, _seed_marks, _seeded = filter_photo_update_rows(
-                    photo_rows,
-                    state_avito,
-                    state_lid,
-                    force_full=True,  # do not seed/mark; full feed always
-                    seed_on_empty=False,
-                )
+            state_avito = load_sync_state_map(conn)
+            state_lid = load_sync_state_by_listing(conn)
+            photo_rows, photo_skipped, seed_marks, seeded = filter_photo_update_rows(
+                photo_rows,
+                state_avito,
+                state_lid,
+                force_full=bool(getattr(sync_cfg, "force_full_photo_updates", False)),
+                seed_on_empty=bool(getattr(sync_cfg, "seed_on_empty", True)),
+            )
+            if seeded:
+                n_seed = mark_sync_photos(conn, seed_marks)
                 LOG.info(
-                    "photo_updates metrics: full=%s would_delta=%s skip=%s",
-                    len(photo_rows),
-                    len(_delta),
-                    photo_skipped,
+                    "photo_updates: seed fingerprints %s (already-sent; без XML blast). "
+                    "force: avito_sync.force_full_photo_updates=true",
+                    n_seed,
                 )
-            except Exception as exc:  # noqa: BLE001
-                LOG.warning("photo_updates metrics: %s", exc)
-            stats["photo_updates_count"] = len(photo_rows)
-            stats["photo_updates_skipped"] = 0
-        else:
+            else:
+                LOG.info(
+                    "photo_updates diff: send=%s skip=%s (candidates=%s)",
+                    len(photo_rows),
+                    photo_skipped,
+                    stats.get("photo_updates_candidates", 0),
+                )
+            stats["photo_rows"] = photo_rows
             stats["photo_updates_count"] = len(photo_rows)
             stats["photo_updates_skipped"] = photo_skipped
 
@@ -448,49 +423,23 @@ def main() -> int:
         if cfg.photo_updates_feed and not cfg.photo_updates_feed.is_absolute()
         else cfg.photo_updates_feed
     )
-    new_rows, wheels_new = _gate_wheel_publish_rows(
-        list(stats.get("new_rows") or []), app_cfg.wheels
-    )
-    photo_rows, wheels_photo = _gate_wheel_publish_rows(
-        list(stats.get("photo_rows") or []), app_cfg.wheels
-    )
-    allow_ids = [
-        str(x).strip()
-        for x in (getattr(app_cfg.wheels, "publish_ids", ()) or ())
-        if str(x).strip()
-    ]
-    if allow_ids:
+    exclude_types: set[str] = set()
+    if not app_cfg.wheels.include_in_publish:
+        exclude_types = {app_cfg.wheels.product_type, "Диски"}
         LOG.info(
-            "Publish gate: wheels.publish_ids=%s → new_wheels=%s photo_wheels=%s "
-            "(include_in_publish=%s)",
-            allow_ids,
-            wheels_new,
-            wheels_photo,
-            app_cfg.wheels.include_in_publish,
+            "Publish gate: wheels.include_in_publish=false → XML без %s",
+            ", ".join(sorted(exclude_types)),
         )
-    elif not app_cfg.wheels.include_in_publish:
-        LOG.info(
-            "Publish gate: wheels.include_in_publish=false → XML без дисков"
-        )
-    elif getattr(app_cfg.wheels, "publish_limit", None) is not None:
-        LOG.info(
-            "Publish gate: wheels.publish_limit=%s → new_wheels=%s photo_wheels=%s",
-            app_cfg.wheels.publish_limit,
-            wheels_new,
-            wheels_photo,
-        )
-    stats["new_rows"] = new_rows
-    stats["photo_rows"] = photo_rows
     n_new, n_photo = write_listing_feeds(
-        new_rows=new_rows,
-        photo_rows=photo_rows,
+        new_rows=stats.get("new_rows") or [],
+        photo_rows=stats.get("photo_rows") or [],
         new_feed_path=new_feed,
         photo_updates_path=photo_feed,
-        exclude_product_types=None,
+        exclude_product_types=exclude_types or None,
     )
 
-    # Fingerprints: mark full feed contents so future metrics stay consistent.
-    if n_photo > 0:
+    # После успешной записи XML — сохранить fingerprints отправленных photo_updates
+    if n_photo > 0 and bool(getattr(app_cfg.avito_sync, "photo_updates_diff_only", True)):
         try:
             from avito.build_listings import listing_content_fingerprint
             from avito.stock_db import mark_sync_photos, stock_connection as _sc
@@ -536,15 +485,6 @@ def main() -> int:
         "Фото: https (%s)",
         cfg.photos_public_base_url or "photos_public_base_url не задан",
     )
-    try:
-        from avito.autoload import _shinaufa_photo_settings
-        from avito.shinaufa_photos import flush_shinaufa_photo_cache
-
-        flush_shinaufa_photo_cache(
-            _shinaufa_photo_settings(cfg, project_root=ROOT)
-        )
-    except Exception as exc:  # noqa: BLE001
-        LOG.warning("shinaufa photo cache flush: %s", exc)
     return 0
 
 

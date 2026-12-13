@@ -15,8 +15,8 @@ _DEFAULT_CATALOG = Path(__file__).resolve().parents[1] / "data" / "avito_tire_ca
 
 # Частые расхождения названия склада ↔ справочник Avito.
 _BRAND_ALIASES: dict[str, str] = {
-    "yazd": "Yazd Tire",
-    "yazd tire": "Yazd Tire",
+    "yazd": "YAZD TIRE",
+    "yazd tire": "YAZD TIRE",
     "ikon": "Ikon Tyres",
     "ikon tyres": "Ikon Tyres",
     "kama": "КАМА (Нижнекамский шинный завод)",
@@ -198,6 +198,19 @@ def load_tire_catalog(path: str | None = None) -> TireCatalog | None:
     )
 
 
+def resolve_catalog_brand(raw: str, catalog: TireCatalog | None) -> str:
+    """Каноническое имя бренда из справочника; alias важнее устаревшего «Nortec» в JSON."""
+    s = str(raw or "").strip()
+    if not s or catalog is None:
+        return s
+    nb = _norm(s)
+    if nb in _BRAND_ALIASES:
+        return _BRAND_ALIASES[nb]
+    if nb in catalog.brands_by_norm:
+        return catalog.brands_by_norm[nb]
+    return s
+
+
 def match_brand(prefix: str, catalog: TireCatalog) -> tuple[str, str]:
     """
     По тексту до размера → (канонический brand, остаток для модели).
@@ -219,7 +232,7 @@ def match_brand(prefix: str, catalog: TireCatalog) -> tuple[str, str]:
     if best_canon:
         matched_words = len(best.split())
         rest = " ".join(words[matched_words:]).strip()
-        return best_canon, rest
+        return resolve_catalog_brand(best_canon, catalog), rest
 
     for alias, target in sorted(_BRAND_ALIASES.items(), key=lambda x: -len(x[0])):
         if low == alias or low.startswith(alias + " "):
@@ -383,18 +396,46 @@ def normalize_title_fields(
         prefix = str(title).strip()
 
     brand, model_rest = match_brand(prefix, cat)
-    if brand and _norm(brand) in cat.brands_by_norm:
-        out["brand"] = cat.brands_by_norm[_norm(brand)]
+    if brand:
+        out["brand"] = resolve_catalog_brand(brand, cat)
     else:
         aliased = _BRAND_ALIASES.get(_norm(b0))
         if aliased and _norm(aliased) in cat.brands_by_norm:
             out["brand"] = cat.brands_by_norm[_norm(aliased)]
             model_rest = m0
         else:
-            out["brand"] = b0
+            out["brand"] = resolve_catalog_brand(b0, cat) if b0 else b0
 
     model_src = model_rest or m0
     matched = match_model(model_src, out.get("brand") or "", cat)
     # Не оставляем значение вне справочника — иначе Avito 1073 на Модель.
     out["model"] = matched or ""
     return out
+
+
+def canonical_feed_brand_model(
+    *,
+    title: str = "",
+    brand: str = "",
+    model: str = "",
+    catalog: TireCatalog | None = None,
+) -> tuple[str, str]:
+    """Канонические Brand/Model для XML (NorTec, spelling из справочника Avito)."""
+    from avito.title_parse import parse_title_fields
+
+    cat = catalog or load_tire_catalog()
+    b_in = str(brand or "").strip()
+    m_in = str(model or "").strip()
+    t = str(title or "").strip()
+    if cat is None:
+        return b_in, m_in
+    parsed = parse_title_fields(t) if t else {}
+    if b_in and not str(parsed.get("brand") or "").strip():
+        parsed["brand"] = b_in
+    if m_in and not str(parsed.get("model") or "").strip():
+        parsed["model"] = m_in
+    fields = normalize_title_fields(parsed, title=t, catalog=cat)
+    b_out = str(fields.get("brand") or b_in).strip()
+    m_out = str(fields.get("model") or m_in).strip()
+    b_out = resolve_catalog_brand(b_out, cat)
+    return b_out, m_out

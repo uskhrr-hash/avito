@@ -2,7 +2,8 @@
 
 Пошаговая инструкция для **не программиста**. Все команды копируйте целиком и вставляйте в терминал.
 
-- **ПК** — Windows, проект в `C:\Users\Ruslan\Desktop\avito_tires_parser`
+- **ПК (WSL)** — `~/dev/avito` (клон `github.com/uskhrr-hash/avito`); см. [WORKFLOW.md](../WORKFLOW.md)
+- **ПК (старый путь)** — `C:\Users\Ruslan\Desktop\avito_tires_parser`, если ещё используете
 - **Сервер** — `root@185.198.152.108`, папка `/opt/avito_tires_parser`
 - **Сайт** — `https://avito.shinaufa.ru`
 

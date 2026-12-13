@@ -1,6 +1,8 @@
 # Avito — автозагрузка шин (остатки → фид → API)
 
-**Развёртывание на сервер через Git:** см. [deploy/DEPLOY.md](deploy/DEPLOY.md) — пошаговые команды для ПК и VPS.
+**Локальная разработка (WSL):** `~/dev/avito` → [WORKFLOW.md](WORKFLOW.md) (прод эталон, деплой только через Git).
+
+**Развёртывание на сервер:** [deploy/DEPLOY.md](deploy/DEPLOY.md).
 
 ---
 

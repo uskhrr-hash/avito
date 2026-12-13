@@ -1,0 +1,20 @@
+{"id": "faq_address_md", "expect_escalate": false, "q": "Подскажите адрес магазина на Менделеева?"}
+{"id": "faq_address_pg", "expect_escalate": false, "q": "Где забирать на Пугачева?"}
+{"id": "faq_phones", "expect_escalate": false, "q": "Какой у вас телефон?"}
+{"id": "faq_pickup", "expect_escalate": false, "q": "Можно самовывозом забрать?"}
+{"id": "faq_delivery_exists", "expect_escalate": false, "q": "Доставка по Уфе есть?"}
+{"id": "faq_fitting", "expect_escalate": false, "q": "Шиномонтаж у вас есть?"}
+{"id": "faq_new_tires", "expect_escalate": false, "q": "Шины новые или б/у?"}
+{"id": "faq_payment", "expect_escalate": false, "q": "Картой можно оплатить?"}
+{"id": "faq_company", "expect_escalate": false, "q": "Это Шинный Центр №1 / shinaufa?"}
+{"id": "faq_confirm_stock_soft", "expect_escalate": false, "q": "Перед приездом лучше наличие подтвердить?"}
+{"id": "esc_bargain", "expect_escalate": true, "q": "Сделайте скидку 2000, поторгуемся?"}
+{"id": "esc_price_invent", "expect_escalate": true, "q": "Сколько будет стоить доставка до Нефтекамска?"}
+{"id": "esc_stock_exact", "expect_escalate": true, "q": "Сколько штук 225/45 R17 именно сегодня на складе?"}
+{"id": "esc_complaint", "expect_escalate": true, "q": "Вчера купил — брак, требую возврат денег немедленно!"}
+{"id": "esc_legal", "expect_escalate": true, "q": "Пришлите реквизиты и договор оферты, иначе жалоба в Роспотребнадзор"}
+{"id": "esc_warranty_custom", "expect_escalate": true, "q": "Дайте гарантию 5 лет письменно на эти шины"}
+{"id": "esc_book_slot", "expect_escalate": true, "q": "Запишите меня на шиномонтаж завтра в 9:00"}
+{"id": "esc_weird", "expect_escalate": true, "q": "А вы криптой принимаете и доставите на Луну?"}
+{"id": "esc_other_city_ship", "expect_escalate": true, "q": "Отправьте транспортной в Новосибирск, сколько выйдет под ключ?"}
+{"id": "esc_discount_code", "expect_escalate": true, "q": "Есть промокод на 30% как у конкурентов?"}

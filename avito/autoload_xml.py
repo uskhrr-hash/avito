@@ -12,6 +12,7 @@ from typing import Any
 from xml.etree import ElementTree as ET
 
 from avito.title_parse import build_multi_name_from_title
+from avito.tire_catalog import canonical_feed_brand_model
 
 # Поля отчёта Avito / служебные — в фид не пишем
 _SKIP_HEADERS = {
@@ -61,19 +62,6 @@ _HEADER_TO_TAG: dict[str, str] = {
     "Целевая аудитория": "Audience",
     "Почта": "Email",
     "Название компании": "CompanyName",
-    # Диски (ProductType=Диски) — официальные теги leaf=diski (user-docs).
-    "Тип диска": "RimType",
-    "Производитель диска": "RimBrand",
-    "Модель диска": "RimModel",
-    "Ширина обода": "RimWidth",
-    "Количество отверстий": "RimBolts",
-    "Диаметр расположения отверстий": "RimBoltsDiameter",
-    "Разболтовка": "RimBoltsDiameter",
-    "Вылет": "RimOffset",
-    "Вылет (ET)": "RimOffset",
-    "DIA": "RimDIA",
-    "Центральное отверстие (DIA)": "RimDIA",
-    "Диаметр ступицы": "RimDIA",
     "TypeID": "TypeId",
     "TypeId": "TypeId",
 }
@@ -107,14 +95,6 @@ _TAG_ORDER = [
     "DifferentWidth",
     "ManufactureYear",
     "Condition",
-    "RimBrand",
-    "RimModel",
-    "RimType",
-    "RimWidth",
-    "RimBolts",
-    "RimBoltsDiameter",
-    "RimOffset",
-    "RimDIA",
     "MultiItem",
     "MultiName",
     "FreeTireFitting",
@@ -166,6 +146,10 @@ def _row_to_tags(row: dict[str, Any]) -> dict[str, Any]:
                 tag_values[tag] = urls
         else:
             text = _cell_str(value)
+            if tag == "Quantity":
+                from avito.autoload import format_autoload_quantity
+
+                text = format_autoload_quantity(text)
             if text:
                 tag_values[tag] = text
 
@@ -180,6 +164,17 @@ def _row_to_tags(row: dict[str, Any]) -> dict[str, Any]:
             tag_values["MultiName"] = multi
     if tag_values.get("MultiName") and not tag_values.get("MultiItem"):
         tag_values["MultiItem"] = "Да"
+
+    if "Brand" in tag_values or "Model" in tag_values:
+        b, m = canonical_feed_brand_model(
+            title=str(tag_values.get("Title") or ""),
+            brand=str(tag_values.get("Brand") or ""),
+            model=str(tag_values.get("Model") or ""),
+        )
+        if b:
+            tag_values["Brand"] = b
+        if m:
+            tag_values["Model"] = m
 
     return tag_values
 

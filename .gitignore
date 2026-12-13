@@ -64,3 +64,41 @@ data/4tochki_html_cache/
 
 data/4tochki_descriptions.json
 
+data/*.db
+data/*.sqlite
+data/*.tsv
+
+# бэкапы и одноразовые скрипты с VPS (не в Git)
+*.bak
+*.bak*
+**/*.bak*
+*.bak_readonly
+
+_bak_*/
+.bak/
+backup/
+
+_tmp_*
+_remote_*.sh
+_avito_qty_check.py
+scripts/_*.py
+
+logs/
+logs/**
+*.lock
+
+# крупные/временные XML и копии skip-листов
+input/autoload_full*.xml
+input/autoload_new.xml
+input/autoload_photo_updates.xml
+input/autoload_wheels_test.xml
+input/autoload_full_quantity_fix.xml
+input/avito_feed_skip_ids.txt.disabled-*
+input/avito_feed_skip_ids*.bak*
+input/avito_feed_skip_ids.bak_*.txt
+
+compare_prices.py.bak*
+run-daily.sh.bak*
+config.yaml.bak*
+secrets.local.yaml.bak*
+

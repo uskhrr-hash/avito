@@ -1,6 +1,7 @@
-"""Каскад базовой цены по реестру ERP (П2–П6). П1 — Google в merge_rows.
+"""Каскад базовой цены по реестру ERP.
 
-Уфа/Москва САМ МБ входят как price×0.95 и сравниваются с другими: берётся min.
+П1 — Google (в merge_rows). Для ERP: среди разрешённых поставщиков с qty ≥ min_quantity
+берётся минимальная цена без скидок и множителей (Сам МБ Уфа = полная цена в реестре).
 """
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from typing import Iterable
 DEFAULT_EXCLUDED_SUPPLIERS = frozenset(
     {
         "Сам МБ прочие",
+        "Сам МБ Москва",
         "Вектра Екб",
         "Вектра Уфа",
         "Колобокс Нижний",
@@ -22,7 +24,6 @@ DEFAULT_EXCLUDED_SUPPLIERS = frozenset(
 DEFAULT_ALLOWED_SUPPLIERS = frozenset(
     {
         "Сам МБ Уфа",
-        "Сам МБ Москва",
         "Бринэкс",
         "Пауэр Уфа",
         "Шининвест",
@@ -75,6 +76,8 @@ where b.parent_id = 2
 # Обратная совместимость: только шины (если wheels.enabled=false).
 REGISTER_QUERY = _REGISTER_TIRES_SELECT.strip()
 
+ERP_PRIORITY = "erp"
+
 
 def build_register_query(
     *,
@@ -122,12 +125,12 @@ class RegisterLine:
 @dataclass(frozen=True)
 class StockPriorityConfig:
     min_quantity: int = 4
-    moscow_min_quantity: int = 40
+    moscow_min_quantity: int = 40  # legacy; не используется в новой логике
     supplier_ufa: str = "Сам МБ Уфа"
     supplier_moscow: str = "Сам МБ Москва"
     ushk_prefix: str = "УШК"
-    ufa_multiplier: float = 0.95
-    moscow_multiplier: float = 0.95
+    ufa_multiplier: float = 1.0
+    moscow_multiplier: float = 1.0
     excluded_suppliers: frozenset[str] = DEFAULT_EXCLUDED_SUPPLIERS
     allowed_suppliers: frozenset[str] = DEFAULT_ALLOWED_SUPPLIERS
 
@@ -188,12 +191,13 @@ def articles_with_ushk_stock(
     cfg: StockPriorityConfig,
 ) -> frozenset[str]:
     out: set[str] = set()
+    min_q = max(1, int(cfg.min_quantity))
     for line in lines:
         if not is_allowed_supplier(line.supplier, cfg):
             continue
         if (
             is_ushk_supplier(line.supplier, prefix=cfg.ushk_prefix)
-            and line.quantity >= cfg.min_quantity
+            and line.quantity >= min_q
         ):
             art = str(line.article).strip()
             if art:
@@ -206,18 +210,15 @@ def article_has_sam_mb_cash_stock(
     lines: list[RegisterLine],
     cfg: StockPriorityConfig,
 ) -> bool:
-    """Сам МБ Уфа ≥ min_quantity (4) или Сам МБ Москва ≥ moscow_min_quantity (40)."""
+    """Сам МБ Уфа ≥ min_quantity (для метки наличных на UI загрузки фото)."""
     art = str(article).strip()
     if not art:
         return False
     ufa_min = max(1, int(cfg.min_quantity))
-    moscow_min = max(1, int(cfg.moscow_min_quantity))
     for line in lines:
         if str(line.article).strip() != art:
             continue
         if line.supplier == cfg.supplier_ufa and line.quantity >= ufa_min:
-            return True
-        if line.supplier == cfg.supplier_moscow and line.quantity >= moscow_min:
             return True
     return False
 
@@ -244,17 +245,17 @@ def _qty_str(value: float) -> str:
     return str(value)
 
 
-SELLER_STAR_PRIORITIES = frozenset({"p2", "p3", "p4"})
-
-
 def is_seller_star_source(source: str) -> bool:
-    """П1 (Google) и П2–П4: визуальная метка * для продавцов на сайте загрузки фото."""
+    """П1 (Google) и ERP с приоритетной ценой — визуальная метка * для продавцов."""
     s = str(source or "").strip().lower()
     if s in ("google", "p1"):
         return True
     if not s.startswith("db:"):
         return False
-    return s[3:] in SELLER_STAR_PRIORITIES
+    prio = s[3:]
+    if prio == ERP_PRIORITY:
+        return True
+    return prio in ("p2", "p3", "p4")
 
 
 def _meta_from_lines(lines: list[RegisterLine]) -> dict[str, str]:
@@ -327,113 +328,41 @@ def _cheapest_line(rows: list[RegisterLine]) -> RegisterLine:
     return min(rows, key=lambda line: (line.price, -line.quantity))
 
 
-def _is_sam_mb_cash_supplier(supplier: str, cfg: StockPriorityConfig) -> bool:
-    name = str(supplier or "").strip()
-    return name in (cfg.supplier_ufa, cfg.supplier_moscow)
-
-
 def resolve_register_article(
     article: str,
     name: str,
     lines: list[RegisterLine],
     cfg: StockPriorityConfig,
 ) -> PriorityResult | None:
-    """Базовая цена: min среди кандидатов (Уфа/Москва ×0.9 и остальные как есть)."""
+    """Минимальная цена среди разрешённых поставщиков с достаточным остатком."""
+    min_q = max(1, int(cfg.min_quantity))
     active = [
         line
         for line in lines
-        if is_allowed_supplier(line.supplier, cfg)
+        if is_allowed_supplier(line.supplier, cfg) and line.quantity >= min_q
     ]
     if not active:
         return None
 
     meta = _meta_from_lines(lines)
-    ushk_ok = [
-        line
-        for line in active
-        if is_ushk_supplier(line.supplier, prefix=cfg.ushk_prefix)
-        and line.quantity >= cfg.min_quantity
-    ]
-    ushk_in_stock = bool(ushk_ok)
-    ufa_ok = [
-        line
-        for line in active
-        if line.supplier == cfg.supplier_ufa and line.quantity >= cfg.min_quantity
-    ]
-    moscow_ok = [
-        line
-        for line in active
-        if line.supplier == cfg.supplier_moscow
-        and line.quantity > cfg.moscow_min_quantity
-    ]
-    others = [
-        line
-        for line in active
-        if line.quantity >= cfg.min_quantity
-        and line.supplier != cfg.supplier_moscow
-        and line.supplier != cfg.supplier_ufa
-    ]
-
-    candidates: list[PriorityResult] = []
-
-    if ufa_ok:
-        row = _cheapest_line(ufa_ok)
-        candidates.append(
-            _priority_result(
-                article=article,
-                name=name,
-                base_price=round(row.price * cfg.ufa_multiplier, 2),
-                quantity=_qty_str(row.quantity),
-                priority="p2" if ushk_in_stock else "p3",
-                supplier=row.supplier,
-                ushk_in_stock=ushk_in_stock,
-                sam_mb_cash_price=True,
-                meta=meta,
-            )
-        )
-
-    if moscow_ok and ushk_in_stock:
-        row = _cheapest_line(moscow_ok)
-        candidates.append(
-            _priority_result(
-                article=article,
-                name=name,
-                base_price=round(row.price * cfg.moscow_multiplier, 2),
-                quantity=_qty_str(row.quantity),
-                priority="p4",
-                supplier=row.supplier,
-                ushk_in_stock=ushk_in_stock,
-                sam_mb_cash_price=True,
-                meta=meta,
-            )
-        )
-
-    if others:
-        row = _cheapest_line(others)
-        priority = (
-            "p5"
-            if is_ushk_supplier(row.supplier, prefix=cfg.ushk_prefix)
-            else "p6"
-        )
-        candidates.append(
-            _priority_result(
-                article=article,
-                name=name,
-                base_price=round(row.price, 2),
-                quantity=_qty_str(row.quantity),
-                priority=priority,
-                supplier=row.supplier,
-                ushk_in_stock=ushk_in_stock,
-                sam_mb_cash_price=_is_sam_mb_cash_supplier(row.supplier, cfg),
-                meta=meta,
-            )
-        )
-
-    if not candidates:
-        return None
-
-    rank = {"p2": 0, "p3": 1, "p4": 2, "p5": 3, "p6": 4}
-    return min(candidates, key=lambda c: (c.base_price, rank.get(c.priority, 9)))
+    ushk_in_stock = any(
+        is_ushk_supplier(line.supplier, prefix=cfg.ushk_prefix) and line.quantity >= min_q
+        for line in lines
+        if is_allowed_supplier(line.supplier, cfg)
+    )
+    row = _cheapest_line(active)
+    supplier_name = str(row.supplier or "").strip()
+    return _priority_result(
+        article=article,
+        name=name,
+        base_price=round(float(row.price), 2),
+        quantity=_qty_str(row.quantity),
+        priority=ERP_PRIORITY,
+        supplier=supplier_name,
+        ushk_in_stock=ushk_in_stock,
+        sam_mb_cash_price=supplier_name == cfg.supplier_ufa,
+        meta=meta,
+    )
 
 
 def resolve_register_stock(

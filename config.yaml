@@ -1,6 +1,6 @@
 # --- Ежедневный пайплайн (run_daily.bat) ---
 # build_stock → process_manager_inbox → compare_prices → build_autoload
-# Парсер Avito отключён: цены только из остатков (база × 1.15)
+# Парсер Avito отключён: П1 Google, иначе min ERP (Бринэкс/Пауэр Уфа/Шининвест/УШК/Сам МБ Уфа), на витрину × 1.15
 
 stores_file: stores.yaml
 
@@ -20,25 +20,20 @@ stock_sources:
   db:
     enabled: true
     min_quantity: 4
-    moscow_min_quantity: 40
     supplier_ufa: Сам МБ Уфа
-    # Москва: только П4 (с УШК и qty>moscow_min); в П6 не участвует
-    supplier_moscow: Сам МБ Москва
     ushk_prefix: УШК
-    ufa_multiplier: 0.95
-    moscow_multiplier: 0.95
     excluded_suppliers:
       - Сам МБ прочие
+      - Сам МБ Москва
       - Вектра Екб
       - Вектра Уфа
       - Колобокс Нижний
       - Колобокс Уфа
       - Шинсервис
       - Римэкс
-    # УШК — по префиксу ushk_prefix; остальные — явный список
+    # УШК — по префиксу ushk_prefix; остальные — явный список. ERP: min цена среди них.
     allowed_suppliers:
       - Сам МБ Уфа
-      - Сам МБ Москва
       - Бринэкс
       - Пауэр Уфа
       - Шининвест

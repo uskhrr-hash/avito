@@ -496,8 +496,8 @@ def search(
 
 
 def starred_articles(conn: sqlite3.Connection) -> frozenset[str]:
-    """Артикулы с seller-star source (google/p1/db:p2–p4) без полной выгрузки каталога."""
-    sources = ("google", "p1", "db:p2", "db:p3", "db:p4")
+    """Артикулы с seller-star source (google/p1/db:erp, legacy db:p2–p4)."""
+    sources = ("google", "p1", "db:erp", "db:p2", "db:p3", "db:p4")
     placeholders = ",".join("?" for _ in sources)
     rows = conn.execute(
         f"SELECT article FROM stock_items WHERE lower(source) IN ({placeholders})",

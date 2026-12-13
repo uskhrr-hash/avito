@@ -118,7 +118,7 @@ photo_upload:
                     name="Test Tire 205/55 R16",
                     quantity="4",
                     price=5000,
-                    source="db:p2",
+                    source="db:erp",
                 ),
                 StockRow(
                     article="103918",
@@ -183,7 +183,7 @@ photo_upload:
             )
             self.assertEqual({r.article for r in result.items}, {"999999", "124889"})
 
-    def test_stock_star_for_p2_p3_p4(self):
+    def test_stock_star_for_google_and_erp(self):
         with tempfile.TemporaryDirectory() as tmp_name:
             runtime = self._runtime(Path(tmp_name))
             starred = lookup_stock(runtime, "124889")

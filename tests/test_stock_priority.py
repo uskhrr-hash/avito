@@ -1,6 +1,7 @@
 import unittest
 
 from avito.stock_priority import (
+    ERP_PRIORITY,
     RegisterLine,
     StockPriorityConfig,
     article_has_sam_mb_cash_stock,
@@ -17,70 +18,46 @@ class TestStockPriority(unittest.TestCase):
     def test_seller_star_source(self):
         self.assertTrue(is_seller_star_source("google"))
         self.assertTrue(is_seller_star_source("p1"))
-        self.assertTrue(is_seller_star_source("db:p2"))
-        self.assertTrue(is_seller_star_source("db:p3"))
-        self.assertTrue(is_seller_star_source("db:p4"))
+        self.assertTrue(is_seller_star_source("db:erp"))
         self.assertFalse(is_seller_star_source("db:p5"))
         self.assertFalse(is_seller_star_source("db:p6"))
 
-    def test_p2_ufa_and_ushk(self):
-        lines = [
-            RegisterLine("100", "Tire A", "УШК Менделеева", 3100, 8),
-            RegisterLine("100", "Tire A", "Сам МБ Уфа", 3000, 6),
-            RegisterLine("100", "Tire A", "Колесо", 2900, 20),
-        ]
-        result = resolve_register_article("100", "Tire A", lines, self.cfg)
-        assert result is not None
-        self.assertEqual(result.priority, "p2")
-        self.assertEqual(result.base_price, 2850.0)
-
-    def test_p3_ufa_only(self):
+    def test_cheapest_allowed_supplier_raw_price(self):
         lines = [
             RegisterLine("100", "Tire A", "Сам МБ Уфа", 3000, 6),
-            RegisterLine("100", "Tire A", "Колесо", 2900, 20),
-        ]
-        result = resolve_register_article("100", "Tire A", lines, self.cfg)
-        assert result is not None
-        self.assertEqual(result.priority, "p3")
-        self.assertEqual(result.base_price, 2850.0)
-
-    def test_p4_moscow_and_ushk(self):
-        lines = [
-            RegisterLine("100", "Tire A", "Сам МБ Москва", 3200, 50),
-            RegisterLine("100", "Tire A", "УШК Бакалинская", 3100, 10),
-        ]
-        result = resolve_register_article("100", "Tire A", lines, self.cfg)
-        assert result is not None
-        self.assertEqual(result.priority, "p4")
-        self.assertEqual(result.base_price, 3040.0)
-
-    def test_p5_ushk_without_moscow_over_40(self):
-        lines = [
-            RegisterLine("100", "Tire A", "УШК Центральный склад", 3100, 10),
-            RegisterLine("100", "Tire A", "Сам МБ Москва", 3200, 20),
-        ]
-        result = resolve_register_article("100", "Tire A", lines, self.cfg)
-        assert result is not None
-        self.assertEqual(result.priority, "p5")
-        self.assertEqual(result.base_price, 3100.0)
-
-    def test_p6_cheapest_other_supplier(self):
-        lines = [
             RegisterLine("100", "Tire A", "Бринэкс", 2800, 12),
-            RegisterLine("100", "Tire A", "Шининвест", 3397, 11),
         ]
         result = resolve_register_article("100", "Tire A", lines, self.cfg)
         assert result is not None
-        self.assertEqual(result.priority, "p6")
+        self.assertEqual(result.priority, ERP_PRIORITY)
         self.assertEqual(result.base_price, 2800.0)
+        self.assertEqual(result.supplier, "Бринэкс")
+
+    def test_no_sam_mb_discount_multiplier(self):
+        lines = [RegisterLine("100", "Tire A", "Сам МБ Уфа", 3000, 6)]
+        result = resolve_register_article("100", "Tire A", lines, self.cfg)
+        assert result is not None
+        self.assertEqual(result.base_price, 3000.0)
+
+    def test_moscow_ignored(self):
+        lines = [
+            RegisterLine("100", "Tire A", "Сам МБ Москва", 1000, 100),
+            RegisterLine("100", "Tire A", "Бринэкс", 2800, 8),
+        ]
+        result = resolve_register_article("100", "Tire A", lines, self.cfg)
+        assert result is not None
+        self.assertEqual(result.supplier, "Бринэкс")
+
+    def test_moscow_only_returns_none(self):
+        lines = [RegisterLine("100", "Tire A", "Сам МБ Москва", 1000, 100)]
+        self.assertIsNone(resolve_register_article("100", "Tire A", lines, self.cfg))
 
     def test_disallowed_suppliers_ignored(self):
         lines = [
             RegisterLine("100", "Tire A", "Шинсервис", 1000, 20),
             RegisterLine("100", "Tire A", "Римэкс", 1100, 20),
         ]
-        result = resolve_register_article("100", "Tire A", lines, self.cfg)
-        self.assertIsNone(result)
+        self.assertIsNone(resolve_register_article("100", "Tire A", lines, self.cfg))
 
     def test_power_ufa_only_other_power_ignored(self):
         lines = [
@@ -99,21 +76,11 @@ class TestStockPriority(unittest.TestCase):
             RegisterLine("100", "Tire A", "Колобокс Уфа", 1000, 20),
             RegisterLine("100", "Tire A", "Вектра Уфа", 1100, 20),
         ]
-        result = resolve_register_article("100", "Tire A", lines, self.cfg)
-        self.assertIsNone(result)
+        self.assertIsNone(resolve_register_article("100", "Tire A", lines, self.cfg))
 
     def test_min_quantity_four(self):
         lines = [RegisterLine("100", "Tire A", "Бринэкс", 2800, 3)]
         self.assertIsNone(resolve_register_article("100", "Tire A", lines, self.cfg))
-
-    def test_moscow_requires_more_than_40(self):
-        lines = [
-            RegisterLine("100", "Tire A", "Сам МБ Москва", 3200, 40),
-            RegisterLine("100", "Tire A", "УШК Бакалинская", 3100, 10),
-        ]
-        result = resolve_register_article("100", "Tire A", lines, self.cfg)
-        assert result is not None
-        self.assertEqual(result.priority, "p5")
 
     def test_resolve_register_stock_groups_articles(self):
         lines = [
@@ -131,8 +98,8 @@ class TestStockPriority(unittest.TestCase):
         ]
         result = resolve_register_article("100", "Tire A", lines, self.cfg)
         assert result is not None
-        self.assertEqual(result.priority, "p6")
         self.assertTrue(result.ushk_in_stock)
+        self.assertEqual(result.supplier, "Бринэкс")
 
     def test_ushk_in_stock_false_without_ushk(self):
         lines = [RegisterLine("100", "Tire A", "Бринэкс", 2500, 12)]
@@ -140,25 +107,28 @@ class TestStockPriority(unittest.TestCase):
         assert result is not None
         self.assertFalse(result.ushk_in_stock)
 
-    def test_sam_mb_cash_price_ufa_4_plus(self):
+    def test_sam_mb_cash_price_only_when_ufa_wins(self):
         lines = [RegisterLine("100", "Tire A", "Сам МБ Уфа", 3000, 4)]
         result = resolve_register_article("100", "Tire A", lines, self.cfg)
         assert result is not None
         self.assertTrue(result.sam_mb_cash_price)
 
-    def test_sam_mb_cash_price_moscow_40_plus(self):
-        lines = [RegisterLine("100", "Tire A", "Сам МБ Москва", 3200, 40)]
-        self.assertTrue(article_has_sam_mb_cash_stock("100", lines, self.cfg))
-
-    def test_sam_mb_cash_price_false_below_threshold(self):
+    def test_sam_mb_cash_price_false_when_brinex_cheaper(self):
         lines = [
-            RegisterLine("100", "Tire A", "Сам МБ Уфа", 3000, 3),
-            RegisterLine("100", "Tire A", "Сам МБ Москва", 3200, 39),
+            RegisterLine("100", "Tire A", "Сам МБ Уфа", 3000, 10),
             RegisterLine("100", "Tire A", "Бринэкс", 2500, 50),
         ]
         result = resolve_register_article("100", "Tire A", lines, self.cfg)
         assert result is not None
         self.assertFalse(result.sam_mb_cash_price)
+
+    def test_sam_mb_cash_stock_flag_ufa_only(self):
+        lines = [RegisterLine("100", "Tire A", "Сам МБ Уфа", 3000, 4)]
+        self.assertTrue(article_has_sam_mb_cash_stock("100", lines, self.cfg))
+
+    def test_sam_mb_cash_stock_moscow_ignored(self):
+        lines = [RegisterLine("100", "Tire A", "Сам МБ Москва", 3200, 100)]
+        self.assertFalse(article_has_sam_mb_cash_stock("100", lines, self.cfg))
 
 
 if __name__ == "__main__":

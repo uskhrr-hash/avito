@@ -15,7 +15,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from avito.autoload import (  # noqa: E402
-    avito_ids_for_posting,
     load_avito_ids,
     normalize_article_id,
     save_avito_ids_csv,
@@ -65,6 +64,8 @@ def parse_args() -> argparse.Namespace:
         help="исходный XML (по умолчанию new + photo_updates)",
     )
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--check-sync", action="store_true",
+                   help="Сверить активные объявления без изменения цен, остатков и XML")
     p.add_argument("--no-upload", action="store_true")
     p.add_argument("--no-profile", action="store_true")
     p.add_argument("--no-sync", action="store_true", help="Не обновлять цены/остатки через API")
@@ -216,9 +217,16 @@ def _listing_ids_from_feed(path: Path) -> list[str]:
     return out
 
 
+def _read_db(path):
+    import sqlite3
+    conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def _load_posting_df(app, config_path: Path):
     """Posting только из SQLite. Пустой posting — ошибка (без Excel fallback)."""
-    from avito.stock_db import load_posting_dataframe, stock_connection
+    from avito.stock_db import load_posting_dataframe
 
     db_path = ROOT / "data" / "avito_stock.db"
     schema = ROOT / "sql" / "avito_stock_sqlite.sql"
@@ -233,7 +241,8 @@ def _load_posting_df(app, config_path: Path):
         raise FileNotFoundError(
             f"Нет SQLite posting: {db_path}. Сначала: python compare_prices.py"
         )
-    with stock_connection(db_path, schema_path=schema) as conn:
+    from contextlib import closing
+    with closing(_read_db(db_path)) as conn:
         df = load_posting_dataframe(conn)
     if df is None or df.empty:
         raise RuntimeError(
@@ -253,8 +262,6 @@ def _run_api_sync(app, config_path: Path, *, dry_run: bool) -> int:
     posting_df = _load_posting_df(app, config_path)
 
     avito_ids_path = ROOT / app.autoload.avito_ids_file
-    ids_from_csv = load_avito_ids(avito_ids_path, app.stores) if avito_ids_path.exists() else {}
-    # listings SQLite (+ CSV)
     db_path = ROOT / "data" / "avito_stock.db"
     schema = ROOT / "sql" / "avito_stock_sqlite.sql"
     if hasattr(app, "stock_db") and app.stock_db:
@@ -264,112 +271,43 @@ def _run_api_sync(app, config_path: Path, *, dry_run: bool) -> int:
         schema = app.stock_db.schema_sql
         if not schema.is_absolute():
             schema = config_path.parent / schema
-    try:
-        from avito.stock_db import load_avito_ids_map, load_listings, stock_connection
+    from avito.live_inventory import exact_ids, observed_state, read_active, read_stocks
+    from avito.stock_db import load_sync_state_map, mark_sync_prices, mark_sync_qtys, stock_connection
 
-        with stock_connection(db_path, schema_path=schema) as conn:
-            ids_from_csv = {**ids_from_csv, **load_avito_ids_map(conn)}
-            for row in load_listings(conn):
-                if row.avito_id:
-                    ids_from_csv[row.listing_id] = row.avito_id
-    except Exception as exc:  # noqa: BLE001
-        LOG.warning("listings avito_ids: %s", exc)
-
-    avito_ids = avito_ids_for_posting(
-        posting_df,
-        app.stores,
-        ids_from_csv=ids_from_csv,
-    )
-    skip_ids = load_skip_ids(default_skip_path(ROOT))
-    items = build_sync_items(
-        posting_df,
-        app.stores,
-        avito_ids,
-        max_listing_quantity=app.autoload.max_listing_quantity,
-    )
-    if skip_ids:
-        before = len(items)
-        items = [it for it in items if it.listing_id not in skip_ids]
-        dropped = before - len(items)
-        if dropped:
-            LOG.info("API sync: skip_ids исключили %s позиций (цена/остаток)", dropped)
-    oos_payload: list[dict] = []
-    close_oos = bool(getattr(sync_cfg, "close_oos", True))
-    if close_oos:
-        oos_payload = build_oos_zero_stocks(posting_df, app.stores, avito_ids)
-        if skip_ids:
-            oos_payload = [
-                row
-                for row in oos_payload
-                if str(row.get("external_id") or "") not in skip_ids
-            ]
-        LOG.info(
-            "OOS: снять с витрины (qty=0) %s объявлений вне posting",
-            len(oos_payload),
-        )
-
-    if not items and not oos_payload:
-        LOG.info("Нет объявлений для API-синхронизации")
-        return 0
-
-    from avito.stock_db import (
-        load_sync_state_map,
-        mark_sync_prices,
-        mark_sync_qtys,
-        seed_sync_state_price_qty,
-        stock_connection,
-        sync_state_count,
-    )
-
-    state_map = None
-    force_full = bool(getattr(sync_cfg, "force_full_sync", False))
-    diff_only = bool(getattr(sync_cfg, "diff_only", True))
-    seed_on_empty = bool(getattr(sync_cfg, "seed_on_empty", True))
-
-    if diff_only and db_path.is_file():
-        with stock_connection(db_path, schema_path=schema) as conn:
-            n_state = sync_state_count(conn)
-            if n_state == 0 and seed_on_empty and not force_full:
-                seed_rows: list[tuple[str, str, str, int, int]] = [
-                    (
-                        str(it.avito_id),
-                        it.listing_id,
-                        it.article,
-                        int(it.price),
-                        int(it.quantity),
-                    )
-                    for it in items
-                ]
-                for row in oos_payload:
-                    seed_rows.append(
-                        (
-                            str(row["item_id"]),
-                            str(row.get("external_id") or ""),
-                            "",
-                            0,
-                            0,
-                        )
-                    )
-                seeded = seed_sync_state_price_qty(conn, seed_rows)
-                LOG.info(
-                    "avito_sync_state: seed %s строк (текущие price/qty = already-sent; "
-                    "первый прогон без blast). Для полного синка: avito_sync.force_full_sync=true",
-                    seeded,
-                )
-                return 0
-            state_map = load_sync_state_map(conn) if n_state else None
-            LOG.info("avito_sync_state: загружено %s записей (diff_only=%s)", n_state, diff_only)
-
-    LOG.info(
-        "API: цена/остаток для %s размещённых + OOS zero %s (force_full=%s)",
-        len(items),
-        len(oos_payload),
-        force_full,
-    )
     secrets_path = app.stock_sources.secrets_file
     if not secrets_path.is_absolute():
         secrets_path = config_path.parent / secrets_path
     client = AvitoApiClient(load_avito_api_config(load_secrets(secrets_path)))
+    from contextlib import closing
+    with closing(_read_db(db_path)) as conn:
+        history = load_sync_state_map(conn)
+    prices, codes = read_active(client)
+    # XML validation errors must not block inventory changes for live ads.
+    avito_ids = exact_ids(codes, app.stores.prefixes)
+    if not avito_ids:
+        raise RuntimeError("Нет подтверждённых привязок Авито")
+    items = build_sync_items(
+        posting_df, app.stores, avito_ids,
+        max_listing_quantity=app.autoload.max_listing_quantity,
+    )
+    oos_payload = []
+    if getattr(sync_cfg, "close_oos", True):
+        # Do not zero unmanaged ads or a whole account after a failed import.
+        if not items:
+            raise RuntimeError("Нет совпадений активных объявлений с остатками")
+        oos_payload = [
+            row for row in build_oos_zero_stocks(posting_df, app.stores, avito_ids)
+            if str(row["item_id"]) in history
+            and history[str(row["item_id"])].article in ("", row["external_id"].split("_", 1)[1])
+        ]
+    targets = {str(i.avito_id): i.quantity for i in items}
+    targets.update({str(row["item_id"]): 0 for row in oos_payload})
+    stocks = read_stocks(client, list(targets))
+    state_map = observed_state(prices, stocks, targets, history)
+    LOG.info("Авито: активных=%d привязано=%d в расчёте=%d вне расчёта=%d",
+             len(prices), len(avito_ids), len(items), len(oos_payload))
+    force_full = bool(getattr(sync_cfg, "force_full_sync", False))
+    diff_only = bool(getattr(sync_cfg, "diff_only", True))
     stats, price_ok, qty_ok = sync_listings(
         client,
         items,
@@ -412,9 +350,10 @@ def _run_api_sync(app, config_path: Path, *, dry_run: bool) -> int:
                 len(qty_ok),
             )
         except Exception as exc:  # noqa: BLE001
-            LOG.warning("avito_sync_state write: %s", exc)
+            LOG.exception("avito_sync_state write: %s", exc)
+            raise
 
-    if stats.deleted_avito_ids:
+    if stats.deleted_avito_ids and not (dry_run or sync_cfg.dry_run):
         existing = load_avito_ids(avito_ids_path, app.stores) if avito_ids_path.exists() else {}
         pruned, removed_n = prune_avito_ids_mapping(existing, stats.deleted_avito_ids)
         if removed_n:
@@ -425,7 +364,7 @@ def _run_api_sync(app, config_path: Path, *, dry_run: bool) -> int:
                 removed_n,
             )
             try:
-                from avito.stock_db import replace_avito_ids, stock_connection
+                from avito.stock_db import load_avito_ids_map, replace_avito_ids, stock_connection
 
                 if db_path.is_file():
                     with stock_connection(db_path, schema_path=schema) as conn:
@@ -433,6 +372,17 @@ def _run_api_sync(app, config_path: Path, *, dry_run: bool) -> int:
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("sqlite avito_ids prune: %s", exc)
 
+    if not (dry_run or sync_cfg.dry_run):
+        from avito.live_inventory import active_prices
+        actual = active_prices(client) if price_ok else {}
+        balances = read_stocks(client, [key for key, *_ in qty_ok])
+        wrong_prices = [key for key, _, _, value in price_ok if actual.get(key) != value]
+        wrong_qty = [key for key, _, _, value in qty_ok if balances[key].get("quantity") != value]
+        LOG.info("Повторная сверка: цены %d/%d, остатки %d/%d",
+                 len(price_ok)-len(wrong_prices), len(price_ok), len(qty_ok)-len(wrong_qty), len(qty_ok))
+        if wrong_prices or wrong_qty:
+            LOG.error("Расхождения после записи: цены=%s остатки=%s", wrong_prices, wrong_qty)
+            return 2
     if stats.prices_failed or stats.stocks_failed or stats.oos_failed:
         LOG.warning(
             "API sync: частичные ошибки (цены fail=%s, остатки fail=%s, oos fail=%s) — пайплайн не останавливаем",
@@ -440,6 +390,7 @@ def _run_api_sync(app, config_path: Path, *, dry_run: bool) -> int:
             stats.stocks_failed,
             stats.oos_failed,
         )
+        return 2
     return 0
 
 
@@ -447,6 +398,8 @@ def main() -> int:
     args = parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
+    if args.check_sync:
+        return _run_api_sync(load_config(args.config), args.config, dry_run=True)
     pub = _load_publish_cfg(args.config)
     if not pub.get("enabled", False) and not args.dry_run:
         LOG.error(
@@ -615,7 +568,6 @@ def main() -> int:
         # Пометить текущий last upload как уже учтённый, чтобы следующий timer
         # не вернул старые fail Id после ручного clear.
         try:
-            from avito.avito_api import get_last_successful_upload
 
             last = get_last_successful_upload(client)
             rid = last.get("upload_id") or last.get("report_id")
@@ -713,13 +665,13 @@ def main() -> int:
                         new_ids_n,
                     )
                     try:
-                        from avito.stock_db import replace_avito_ids, stock_connection
+                        from avito.stock_db import load_avito_ids_map, replace_avito_ids, stock_connection
 
                         db_path = ROOT / "data" / "avito_stock.db"
                         schema = ROOT / "sql" / "avito_stock_sqlite.sql"
                         if db_path.is_file():
                             with stock_connection(db_path, schema_path=schema) as conn:
-                                replace_avito_ids(conn, merged)
+                                replace_avito_ids(conn, {**load_avito_ids_map(conn), **merged})
                     except Exception as exc:  # noqa: BLE001
                         LOG.warning("sqlite avito_ids refresh: %s", exc)
 

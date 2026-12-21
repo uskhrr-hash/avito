@@ -357,16 +357,16 @@ def fetch_avito_ids_from_report_items(
     rid = report_id
     if rid is None:
         last = get_last_successful_upload(client)
-        rid = (last or {}).get("report_id") or (last or {}).get("id")
+        rid = (last or {}).get("upload_id") or (last or {}).get("report_id") or (last or {}).get("id")
         if not rid and isinstance(last, dict):
             upload = last.get("upload") if isinstance(last.get("upload"), dict) else last
             rid = (upload or {}).get("report_id") or (upload or {}).get("id")
     if not rid:
         return {}
     out: dict[str, int] = {}
-    page = 1
+    page = 0
     rate_hits = 0
-    while page <= max(1, int(max_pages)):
+    while page < max(1, int(max_pages)):
         try:
             data = client.request(
                 "GET",
@@ -399,7 +399,7 @@ def fetch_avito_ids_from_report_items(
                 continue
         meta = (data or {}).get("meta") if isinstance(data, dict) else None
         pages = int((meta or {}).get("pages") or 0) if isinstance(meta, dict) else 0
-        if pages and page >= pages:
+        if pages and page + 1 >= pages:
             break
         if len(items) < max(1, min(int(per_page), 100)):
             break

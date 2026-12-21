@@ -102,7 +102,7 @@ def harvest_failed_ad_ids(
     client: Any,
     *,
     upload_id: int | None = None,
-    max_pages: int = 50,
+    max_pages: int = 200,
     per_page: int = 100,
     meta_path: Path | None = None,
     force: bool = False,
@@ -137,8 +137,8 @@ def harvest_failed_ad_ids(
             return set(), rid_int
 
     failed: set[str] = set()
-    page = 1
-    while page <= max_pages:
+    page = 0
+    while page < max_pages:
         data = client.request(
             "GET",
             f"/autoload/v2/reports/{rid_int}/items",
@@ -146,6 +146,8 @@ def harvest_failed_ad_ids(
         )
         batch = data.get("items") or []
         if not batch:
+            if page or (data.get("meta") or {}).get("total"):
+                raise RuntimeError("Неполный отчёт Авито")
             break
         for it in batch:
             sec = ((it.get("section") or {}) or {}).get("slug") or ""
@@ -156,9 +158,11 @@ def harvest_failed_ad_ids(
                 failed.add(ad_id)
         meta = data.get("meta") or {}
         pages = int(meta.get("pages") or 1)
-        if page >= pages:
+        if page + 1 >= pages:
             break
         page += 1
+    else:
+        raise RuntimeError("Отчёт Авито превышает лимит страниц")
     LOG.info(
         "feed_skip harvest: upload_id=%s failed_ads=%s",
         rid_int,

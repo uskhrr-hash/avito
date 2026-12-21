@@ -1191,7 +1191,8 @@ def sync_avito_ids_from_listings(
         "SELECT listing_id, article_id, avito_id FROM listings "
         "WHERE avito_id IS NOT NULL AND trim(avito_id) != ''"
     ).fetchall()
-    mapping: dict[str, str] = {}
+    # Listings omit out-of-stock articles and articles awaiting photos.
+    mapping = load_avito_ids_map(conn)
     for row in rows:
         avito_id = str(row["avito_id"] or "").strip().split(".")[0]
         if not avito_id or avito_id.lower() == "nan":

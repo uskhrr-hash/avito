@@ -52,13 +52,11 @@ class TestSyncListings(unittest.TestCase):
         )
         avito_ids = {"100": "111", "md_100": "111"}
         items = build_sync_items(posting, _stores(), avito_ids, max_listing_quantity=12)
-        self.assertEqual(len(items), 2)
+        self.assertEqual(len(items), 1)
         self.assertEqual(items[0].listing_id, "md_100")
         self.assertEqual(items[0].avito_id, 111)
         self.assertEqual(items[0].price, 5000)
         self.assertEqual(items[0].quantity, 8)
-        self.assertEqual(items[1].listing_id, "pg_100")
-        self.assertEqual(items[1].avito_id, 111)
 
     def test_build_sync_items_caps_quantity(self):
         posting = pd.DataFrame(
@@ -82,7 +80,7 @@ class TestSyncListings(unittest.TestCase):
     @patch("avito.sync_listings.update_stocks")
     @patch("avito.sync_listings.update_item_price")
     def test_sync_listings_calls_api(self, mock_price, mock_stocks):
-        mock_stocks.return_value = [{"success": True}]
+        mock_stocks.return_value = [{"item_id": 111, "success": True}]
         from avito.sync_listings import SyncItem
 
         items = [
@@ -95,8 +93,8 @@ class TestSyncListings(unittest.TestCase):
             )
         ]
         client = MagicMock()
-        stats = sync_listings(client, items, price_pause_sec=0)
-        mock_price.assert_called_once_with(client, 111, 5000)
+        stats, _, _ = sync_listings(client, items, price_pause_sec=0)
+        mock_price.assert_called_once_with(client, 111, 5000, max_retries=4)
         mock_stocks.assert_called_once()
         self.assertEqual(stats.prices_updated, 1)
         self.assertEqual(stats.stocks_updated, 1)

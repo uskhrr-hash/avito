@@ -79,19 +79,8 @@ def _avito_id_for_sync(
     article: str,
     avito_ids: dict[str, str],
 ) -> str:
-    """
-    AvitoId для price/stock API.
-
-    В фид нельзя подставлять «голый» артикул на md_/pg_ (дубли AvitoId).
-    Для синхронизации остатков — можно: иначе после close_oos qty так и остаётся 0.
-    """
-    specific = _avito_id_for_row(listing_id, article, avito_ids)
-    if specific:
-        return specific
-    art = normalize_article_id(article) or _article_from_listing_id(listing_id)
-    if art and art in avito_ids:
-        return str(avito_ids[art] or "").strip()
-    return ""
+    # Never claim the other store's ID via a bare article fallback.
+    return _avito_id_for_row(listing_id, article, avito_ids)
 
 
 def _is_deleted_stock_error(err_bits) -> bool:
@@ -177,10 +166,8 @@ def build_oos_zero_stocks(
         if not article or article in active_articles:
             continue
         listing_id = key if "_" in normalize_article_id(key) else ""
-        if not listing_id and stores.stores:
-            listing_id = stores.stores[0].listing_id(article)
         if not listing_id:
-            listing_id = article
+            continue
         prev = by_id.get(avito_id)
         if prev is None or ("_" not in prev and "_" in listing_id):
             by_id[avito_id] = listing_id
@@ -344,25 +331,8 @@ def _apply_stock_batches(
                 continue
             row = by_id.get(item_id_int)
             if row is None:
-                # пустой/неполный ответ — считаем успехом (как раньше при пустом stocks)
-                if oos:
-                    stats.oos_zeroed += 1
-                else:
-                    stats.stocks_updated += 1
-                if on_success is not None:
-                    art = ""
-                    on_success.append(
-                        (
-                            str(item_id_int),
-                            str(src.get("external_id") or ""),
-                            art,
-                            int(src["quantity"]),
-                        )
-                    )
-                continue
-            if row.get("success") is True or row.get("success") is None and not (
-                row.get("errors") or row.get("error")
-            ):
+                row = {"error": "Нет подтверждения для item_id"}
+            if row.get("success") is True and not (row.get("errors") or row.get("error")):
                 if oos:
                     stats.oos_zeroed += 1
                 else:

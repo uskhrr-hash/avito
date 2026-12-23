@@ -280,6 +280,12 @@ def match_model(model_raw: str, brand: str, catalog: TireCatalog) -> str:
 
     brand_short = brand.split("(")[0].strip() if brand else ""
     brand_token = _norm(brand_short)
+    # Formula has separate brand and model fields. The flat dictionary
+    # also contains names prefixed with Formula, rejected with 1073.
+    if brand_token == "formula":
+        short = re.sub(r"^formula\s+", "", raw, flags=re.I)
+        if short.lower() in {"ice", "ice fr", "rosso", "energy"}:
+            return catalog.models_by_norm.get(_norm(short), "")
     soft_raw = _soft_model_key(raw)
 
     probes = [raw]

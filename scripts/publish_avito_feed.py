@@ -401,6 +401,72 @@ def _run_api_sync(app, config_path: Path, *, dry_run: bool) -> int:
     return 0
 
 
+def reconcile_tires(candidate, baseline, conn, *, suppliers=False):
+    """Keep existing Ids, refresh prices and admit only new verified sets."""
+    from avito.autoload import _autoload_price
+
+    old = {x.findtext("Id") for x in ET.parse(baseline).getroot()}
+    known = {key.split("_")[-1] for key in old}
+    known.update(str(row[0]).split("_")[-1] for row in conn.execute(
+        "SELECT article FROM avito_ids"))
+    plan = {str(a): (_autoload_price(p), int(float(q or 0)), own)
+            for a, p, q, own in conn.execute(
+                "SELECT article,recommended_price,quantity,ushk_in_stock "
+                "FROM posting_items WHERE kind='tire' AND NOT duplicate AND recommended_price>0")}
+    if not plan:
+        raise RuntimeError("Пустой расчёт цен шин")
+    eligible = {str(r[0]) for r in conn.execute(
+        "SELECT article FROM stock_items WHERE source='db:erp' AND kind='tire' "
+        "AND CAST(quantity AS REAL)>=4")}
+    tree = ET.parse(candidate)
+    root = tree.getroot()
+    skipped = changed = added = 0
+    for ad in list(root):
+        key = ad.findtext("Id") or ""
+        prefix, _, article = key.partition("_")
+        price, qty, own = plan.get(article, (0, 0, False))
+        if key not in old:
+            if (prefix != "md" or not article.isdecimal() or article in known
+                    or ad.findtext("AvitoId") or price <= 0 or qty < 4
+                    or article not in eligible or not (own or suppliers)
+                    or ad.findtext("ProductType") != "Шины"
+                    or not all(ad.findtext(t) for t in ("Brand", "Model", "Title"))
+                    or len(ad.findtext("Title")) > 50
+                    or not any(img.get("url", "").startswith("https://")
+                               for img in ad.findall("Images/Image"))):
+                root.remove(ad)
+                skipped += 1
+                continue
+            known.add(article)
+            added += 1
+        if (prefix in {"md", "pg"} and price > 0 and ad.findtext("ProductType") == "Шины"
+                and ad.findtext("Price") != str(price)):
+            ad.find("Price").text = str(price)
+            changed += 1
+    LOG.info("XML: новых %d, отложено %d, обновлено цен %d", added, skipped, changed)
+    if skipped or changed:
+        tree.write(candidate, encoding="utf-8", xml_declaration=True)
+    return len(root)
+
+
+def check_package_feed(profile, feed_url, candidate, baseline=None):
+    feeds = profile.get("feeds_data") or []
+    if (profile.get("allow_pay_over_limit") is not False
+            or not profile.get("autoload_enabled")
+            or len(feeds) != 1 or feeds[0].get("feed_url") != feed_url):
+        raise RuntimeError("Проверьте URL, автозагрузку и запрет доплаты сверх пакета")
+    ads = ET.parse(candidate).getroot().findall("Ad")
+    ids = {x.findtext("Id") for x in ads}
+    if not ads or len(ids) != len(ads) or not all(ids):
+        raise RuntimeError("Пустой фид, повтор или пропуск Id")
+    if any(x.findtext("ListingFee") != "Package" for x in ads):
+        raise RuntimeError("Разрешены только размещения Package")
+    if baseline:
+        old = {x.findtext("Id") for x in ET.parse(baseline).getroot()}
+        if old - ids:
+            raise RuntimeError("При объединении потеряны объявления")
+
+
 def main() -> int:
     args = parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -465,6 +531,9 @@ def main() -> int:
     sync_rc = 0
     if not args.no_sync:
         sync_rc = _run_api_sync(app, args.config, dry_run=False)
+        if sync_rc:
+            LOG.error("Сверка не завершена, публичный XML оставлен без изменений")
+            return sync_rc
 
     if new_count == 0 and photo_count == 0:
         LOG.info(
@@ -542,15 +611,24 @@ def main() -> int:
         )
         return sync_rc
 
-    tmp_target.replace(target)
-    LOG.info("Записано (%s байт)", target.stat().st_size)
-    if listings_db_n:
-        LOG.info("listings SQLite: %s (фид %s)", listings_db_n, row_count)
-
     secrets_path = app.stock_sources.secrets_file
     if not secrets_path.is_absolute():
         secrets_path = args.config.parent / secrets_path
     client = AvitoApiClient(load_avito_api_config(load_secrets(secrets_path)))
+    profile = get_autoload_profile(client)
+    if not args.full_catalog_replace and args.source is None:
+        if not target.is_file():
+            raise RuntimeError("Для ночной выгрузки нужен базовый XML")
+        from contextlib import closing
+        with closing(_read_db(db_path)) as conn:
+            row_count = reconcile_tires(tmp_target, target, conn,
+                                        suppliers=pub.get("publish_supplier_sets") is True)
+    check_package_feed(profile, feed_url, tmp_target,
+                       target if target.is_file() and not args.full_catalog_replace else None)
+    tmp_target.replace(target)
+    LOG.info("Записано (%s байт)", target.stat().st_size)
+    if listings_db_n:
+        LOG.info("listings SQLite: %s (фид %s)", listings_db_n, row_count)
 
     # Подтянуть свежие ошибки в skip до upload — не слать те же fail каждые 3ч.
     # Один и тот же upload_id не харвестим повторно (иначе clear после фикса справочника

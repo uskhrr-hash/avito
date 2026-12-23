@@ -53,6 +53,7 @@ stock_db:
 
 # Публикация фида на VPS (avito.shinaufa.ru) + API автозагрузки
 avito_publish:
+  publish_supplier_sets: true
   enabled: false
   feed_name: shinaufa
   feed_public_url: https://avito.shinaufa.ru/feeds/autoload.xml

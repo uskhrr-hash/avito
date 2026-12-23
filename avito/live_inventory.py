@@ -54,21 +54,38 @@ def read_active(client):
     return prices, codes
 
 
-def read_stocks(client, ids):
+def read_stocks(client, ids, *, allow_partial=False):
+    """Retry omitted IDs only. Missing records are never interpreted as zero."""
+    ids = list(dict.fromkeys(map(str, ids)))
     result = {}
-    for start in range(0, len(ids), 10):
-        batch = ids[start:start + 10]
+
+    def fetch(batch):
         t = time.monotonic()
         data = _read(client, "POST", "/stock-management/1/info",
                      json_body={"item_ids": [int(i) for i in batch]})
-        for row in data["stocks"]:
+        rows = data.get("stocks") if isinstance(data, dict) else None
+        if rows is None:
+            LOG.warning("Авито не вернуло stocks для %s", batch)
+            rows = []
+        if not isinstance(rows, list):
+            raise RuntimeError("Некорректный формат остатков Авито")
+        for row in rows:
             key = str(row["item_id"])
             if key not in batch or key in result:
                 raise RuntimeError("Неоднозначный ответ по остаткам")
             result[key] = row
         time.sleep(max(.01, .66 - (time.monotonic() - t)))
-    if set(result) != set(ids):
-        raise RuntimeError("Неполный ответ по остаткам Авито")
+    for size in (10, 5, 1):
+        pending = [i for i in ids if i not in result]
+        if size == 1 and len(pending) > 30:
+            break
+        for start in range(0, len(pending), size):
+            fetch(pending[start:start + size])
+    missing = sorted(set(ids) - result.keys())
+    if missing:
+        LOG.warning("Нет ответа по %d объявлениям, первые ID: %s", len(missing), missing[:30])
+        if not allow_partial or not result or len(missing) > 30:
+            raise RuntimeError("Неполный ответ по остаткам Авито")
     return result
 
 

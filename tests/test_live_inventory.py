@@ -32,6 +32,28 @@ class LiveTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             read_stocks(client, ["100"])
 
+    @patch("avito.live_inventory.time.sleep")
+    def test_retry_omitted_ids_only(self, sleep):
+        client = Mock()
+        client.request.side_effect = [
+            {"stocks": [{"item_id": 1, "quantity": 0}]}, {},
+            {"stocks": [{"item_id": 2, "quantity": 3}]},
+        ]
+        result = read_stocks(client, ["1", "2"])
+        self.assertEqual([x.kwargs["json_body"]["item_ids"] for x in client.request.call_args_list],
+                         [[1, 2], [2], [2]])
+        self.assertEqual(result["1"]["quantity"], 0)
+        self.assertEqual(result["2"]["quantity"], 3)
+
+    @patch("avito.live_inventory.time.sleep")
+    def test_partial_never_invents_balance(self, sleep):
+        client = Mock()
+        client.request.side_effect = [{"stocks": [{"item_id": 1}]}, {}, {"stocks": []}]
+        self.assertEqual(set(read_stocks(client, ["1", "2"], allow_partial=True)), {"1"})
+        client.request.side_effect = [{}, {}, {}]
+        with self.assertRaises(RuntimeError):
+            read_stocks(client, ["1"], allow_partial=True)
+
     @patch("avito.sync_listings.update_stocks", return_value=[])
     @patch("avito.sync_listings.update_item_price")
     def test_missing_ack(self, price, stocks):

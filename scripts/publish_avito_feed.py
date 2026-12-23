@@ -302,7 +302,14 @@ def _run_api_sync(app, config_path: Path, *, dry_run: bool) -> int:
         ]
     targets = {str(i.avito_id): i.quantity for i in items}
     targets.update({str(row["item_id"]): 0 for row in oos_payload})
-    stocks = read_stocks(client, list(targets))
+    stocks = read_stocks(client, list(targets), allow_partial=True)
+    missing = targets.keys() - stocks.keys()
+    if missing:
+        # Filter the write lists too: diff_only can be disabled or overridden.
+        items = [i for i in items if str(i.avito_id) not in missing]
+        oos_payload = [r for r in oos_payload if str(r["item_id"]) not in missing]
+        targets = {k: v for k, v in targets.items() if k not in missing}
+        LOG.warning("Пропускаем цены и остатки без подтверждения: %s", sorted(missing))
     state_map = observed_state(prices, stocks, targets, history)
     LOG.info("Авито: активных=%d привязано=%d в расчёте=%d вне расчёта=%d",
              len(prices), len(avito_ids), len(items), len(oos_payload))
@@ -383,7 +390,7 @@ def _run_api_sync(app, config_path: Path, *, dry_run: bool) -> int:
         if wrong_prices or wrong_qty:
             LOG.error("Расхождения после записи: цены=%s остатки=%s", wrong_prices, wrong_qty)
             return 2
-    if stats.prices_failed or stats.stocks_failed or stats.oos_failed:
+    if missing or stats.prices_failed or stats.stocks_failed or stats.oos_failed:
         LOG.warning(
             "API sync: частичные ошибки (цены fail=%s, остатки fail=%s, oos fail=%s) — пайплайн не останавливаем",
             stats.prices_failed,

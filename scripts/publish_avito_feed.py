@@ -405,7 +405,8 @@ def reconcile_tires(candidate, baseline, conn, *, suppliers=False):
     """Keep existing Ids, refresh prices and admit only new verified sets."""
     from avito.autoload import _autoload_price
 
-    old = {x.findtext("Id") for x in ET.parse(baseline).getroot()}
+    old = {x.findtext("Id"): x.findtext("CompanyName") or ""
+           for x in ET.parse(baseline).getroot()}
     known = {key.split("_")[-1] for key in old}
     known.update(str(row[0]).split("_")[-1] for row in conn.execute(
         "SELECT article FROM avito_ids"))
@@ -420,7 +421,7 @@ def reconcile_tires(candidate, baseline, conn, *, suppliers=False):
         "AND CAST(quantity AS REAL)>=4")}
     tree = ET.parse(candidate)
     root = tree.getroot()
-    skipped = changed = added = 0
+    skipped = changed = added = renamed = 0
     for ad in list(root):
         key = ad.findtext("Id") or ""
         prefix, _, article = key.partition("_")
@@ -439,12 +440,17 @@ def reconcile_tires(candidate, baseline, conn, *, suppliers=False):
                 continue
             known.add(article)
             added += 1
+        # Avito 2204. Keep previously corrected names on subsequent merges.
+        company = ad.findtext("CompanyName") or ""
+        if "№" in company and "№" not in old.get(key, ""):
+            ad.find("CompanyName").text = company.replace("№", "").strip()
+            renamed += 1
         if (prefix in {"md", "pg"} and price > 0 and ad.findtext("ProductType") == "Шины"
                 and ad.findtext("Price") != str(price)):
             ad.find("Price").text = str(price)
             changed += 1
     LOG.info("XML: новых %d, отложено %d, обновлено цен %d", added, skipped, changed)
-    if skipped or changed:
+    if skipped or changed or renamed:
         tree.write(candidate, encoding="utf-8", xml_declaration=True)
     return len(root)
 

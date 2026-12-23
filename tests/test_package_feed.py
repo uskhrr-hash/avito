@@ -26,12 +26,14 @@ class PackageTests(unittest.TestCase):
             old, new = Path(folder)/"old", Path(folder)/"new"
             def ad(i):
                 return (f"<Ad><Id>md_{i}</Id><Price>800</Price><ProductType>Шины</ProductType>"
-                        '<Brand>B</Brand><Model>M</Model><Title>T</Title>'
+                        '<Brand>B</Brand><Model>M</Model><Title>T</Title><CompanyName>Store №1</CompanyName>'
                         '<Images><Image url="https://example.org/a"/></Images></Ad>')
             old.write_text(f"<Ads>{ad(1)}</Ads>", encoding="utf-8")
             for flag, ids in [(False, [1,5]), (True, [1,4,5])]:
                 new.write_text("<Ads>" + "".join(map(ad, range(1,6))) + "</Ads>", encoding="utf-8")
                 reconcile_tires(new, old, conn, suppliers=flag)
+                self.assertEqual(ET.parse(new).getroot()[-1].findtext("CompanyName"), "Store 1")
+                self.assertEqual(ET.parse(new).getroot()[0].findtext("CompanyName"), "Store №1")
                 self.assertEqual([(x.findtext("Id"),x.findtext("Price")) for x in ET.parse(new).getroot()],
                                  [(f"md_{i}", "900") for i in ids])
 

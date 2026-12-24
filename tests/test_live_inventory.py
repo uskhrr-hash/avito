@@ -14,6 +14,45 @@ from avito.tire_catalog import load_tire_catalog, match_model
 
 
 class LiveTest(unittest.TestCase):
+    @patch("avito.live_inventory.time.sleep")
+    def test_many_uninitialized_stocks(self, sleep):
+        client = Mock()
+        client.request.side_effect = lambda *a, **kw: {"stocks": [
+            {"item_id": i, "quantity": 0} for i in kw["json_body"]["item_ids"] if i < 40]}
+        known = {"1": SimpleNamespace(last_qty=0)}
+        ids = list(range(75))
+        self.assertEqual(len(read_stocks(client, ids, allow_partial=True, history=known)), 40)
+        with self.assertRaises(RuntimeError):
+            read_stocks(client, ids, history=known)
+        with self.assertRaises(RuntimeError):
+            read_stocks(client, list(range(90)), allow_partial=True, history=known)
+        with self.assertRaises(RuntimeError):
+            read_stocks(client, ids, allow_partial=True,
+                        history={str(i): SimpleNamespace(last_qty=0) for i in ids})
+
+    def test_deferred_xml(self):
+        import sqlite3
+        from scripts.publish_avito_feed import reconcile_tires
+        db = sqlite3.connect(":memory:")
+        db.executescript("""
+            CREATE TABLE avito_ids(article);
+            CREATE TABLE stock_items(article, source, kind, quantity);
+            CREATE TABLE posting_items(article, recommended_price, quantity, ushk_in_stock, kind, duplicate);
+            INSERT INTO posting_items VALUES ('1',7000,4,1,'tire',0), ('2',9000,4,1,'tire',0);
+        """)
+        with TemporaryDirectory() as tmp:
+            baseline, candidate = Path(tmp)/"old.xml", Path(tmp)/"new.xml"
+            def ad(i, price):
+                return f"<Ad><Id>md_{i}</Id><ProductType>Шины</ProductType><Price>{price}</Price></Ad>"
+            baseline.write_text("<Ads>"+ad(1,111)+ad(2,222)+"</Ads>", encoding="utf8")
+            candidate.write_text("<Ads>"+ad(3,333)+ad(1,444)+ad(2,555)+"</Ads>", encoding="utf8")
+            reconcile_tires(candidate, baseline, db, deferred={"md_1","md_3"})
+            rows = list(ET.parse(candidate).getroot())
+            self.assertEqual([x.findtext("Id") for x in rows], ["md_1","md_2"])
+            self.assertEqual(rows[0].findtext("Price"), "111")
+            self.assertNotEqual(rows[1].findtext("Price"), "555")
+        db.close()
+
     def test_exact(self):
         codes = {"1": "pg_10", "2": "100", "3": "md_20", "4": "md_20"}
         self.assertEqual(exact_ids(codes, ("md", "pg")), {"pg_10": "1"})

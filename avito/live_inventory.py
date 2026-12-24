@@ -54,7 +54,7 @@ def read_active(client):
     return prices, codes
 
 
-def read_stocks(client, ids, *, allow_partial=False):
+def read_stocks(client, ids, *, allow_partial=False, history=None):
     """Retry omitted IDs only. Missing records are never interpreted as zero."""
     ids = list(dict.fromkeys(map(str, ids)))
     result = {}
@@ -84,8 +84,14 @@ def read_stocks(client, ids, *, allow_partial=False):
     missing = sorted(set(ids) - result.keys())
     if missing:
         LOG.warning("Нет ответа по %d объявлениям, первые ID: %s", len(missing), missing[:30])
-        if not allow_partial or not result or len(missing) > 30:
+        if not allow_partial or not result:
             raise RuntimeError("Неполный ответ по остаткам Авито")
+        # Newly activated listings may have no stock record at all. Never
+        # relax strict verification, or mask an outage for established items.
+        if len(missing) > 30:
+            known = {str(k) for k, row in (history or {}).items() if row.last_qty is not None}
+            if not known.intersection(result) or len(known.intersection(missing)) > 30 or len(missing) > len(result):
+                raise RuntimeError("Неполный ответ по остаткам Авито")
     return result
 
 

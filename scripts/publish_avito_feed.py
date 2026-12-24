@@ -253,7 +253,7 @@ def _load_posting_df(app, config_path: Path):
     return df
 
 
-def _run_api_sync(app, config_path: Path, *, dry_run: bool) -> int:
+def _run_api_sync(app, config_path: Path, *, dry_run: bool, deferred=None) -> int:
     sync_cfg = app.avito_sync
     if not sync_cfg.enabled:
         LOG.info("avito_sync.enabled=false — пропуск API-синхронизации")
@@ -302,14 +302,16 @@ def _run_api_sync(app, config_path: Path, *, dry_run: bool) -> int:
         ]
     targets = {str(i.avito_id): i.quantity for i in items}
     targets.update({str(row["item_id"]): 0 for row in oos_payload})
-    stocks = read_stocks(client, list(targets), allow_partial=True)
+    stocks = read_stocks(client, list(targets), allow_partial=True, history=history)
     missing = targets.keys() - stocks.keys()
     if missing:
         # Filter the write lists too: diff_only can be disabled or overridden.
         items = [i for i in items if str(i.avito_id) not in missing]
         oos_payload = [r for r in oos_payload if str(r["item_id"]) not in missing]
         targets = {k: v for k, v in targets.items() if k not in missing}
-        LOG.warning("Пропускаем цены и остатки без подтверждения: %s", sorted(missing))
+        LOG.warning("Без подтверждения остатков отложено %d объявлений", len(missing))
+        if deferred is not None:
+            deferred.update(codes[key] for key in missing)
     state_map = observed_state(prices, stocks, targets, history)
     LOG.info("Авито: активных=%d привязано=%d в расчёте=%d вне расчёта=%d",
              len(prices), len(avito_ids), len(items), len(oos_payload))
@@ -390,7 +392,7 @@ def _run_api_sync(app, config_path: Path, *, dry_run: bool) -> int:
         if wrong_prices or wrong_qty:
             LOG.error("Расхождения после записи: цены=%s остатки=%s", wrong_prices, wrong_qty)
             return 2
-    if missing or stats.prices_failed or stats.stocks_failed or stats.oos_failed:
+    if (missing and deferred is None) or stats.prices_failed or stats.stocks_failed or stats.oos_failed:
         LOG.warning(
             "API sync: частичные ошибки (цены fail=%s, остатки fail=%s, oos fail=%s) — пайплайн не останавливаем",
             stats.prices_failed,
@@ -401,12 +403,12 @@ def _run_api_sync(app, config_path: Path, *, dry_run: bool) -> int:
     return 0
 
 
-def reconcile_tires(candidate, baseline, conn, *, suppliers=False):
+def reconcile_tires(candidate, baseline, conn, *, suppliers=False, deferred=()):
     """Keep existing Ids, refresh prices and admit only new verified sets."""
     from avito.autoload import _autoload_price
 
-    old = {x.findtext("Id"): x.findtext("CompanyName") or ""
-           for x in ET.parse(baseline).getroot()}
+    original = {x.findtext("Id"): x for x in ET.parse(baseline).getroot()}
+    old = {key: x.findtext("CompanyName") or "" for key, x in original.items()}
     known = {key.split("_")[-1] for key in old}
     known.update(str(row[0]).split("_")[-1] for row in conn.execute(
         "SELECT article FROM avito_ids"))
@@ -422,8 +424,15 @@ def reconcile_tires(candidate, baseline, conn, *, suppliers=False):
     tree = ET.parse(candidate)
     root = tree.getroot()
     skipped = changed = added = renamed = 0
-    for ad in list(root):
+    for index, ad in enumerate(list(root)):
         key = ad.findtext("Id") or ""
+        if key in deferred:
+            if key in original:
+                root[index - skipped] = original[key]
+            else:
+                root.remove(ad)
+                skipped += 1
+            continue
         prefix, _, article = key.partition("_")
         price, qty, own = plan.get(article, (0, 0, False))
         if key not in old:
@@ -450,7 +459,7 @@ def reconcile_tires(candidate, baseline, conn, *, suppliers=False):
             ad.find("Price").text = str(price)
             changed += 1
     LOG.info("XML: новых %d, отложено %d, обновлено цен %d", added, skipped, changed)
-    if skipped or changed or renamed:
+    if skipped or changed or renamed or deferred:
         tree.write(candidate, encoding="utf-8", xml_declaration=True)
     return len(root)
 
@@ -535,8 +544,10 @@ def main() -> int:
         return 0
 
     sync_rc = 0
+    deferred = set()
     if not args.no_sync:
-        sync_rc = _run_api_sync(app, args.config, dry_run=False)
+        sync_rc = _run_api_sync(app, args.config, dry_run=False,
+                                deferred=deferred if not args.full_catalog_replace and args.source is None else None)
         if sync_rc:
             LOG.error("Сверка не завершена, публичный XML оставлен без изменений")
             return sync_rc
@@ -628,7 +639,8 @@ def main() -> int:
         from contextlib import closing
         with closing(_read_db(db_path)) as conn:
             row_count = reconcile_tires(tmp_target, target, conn,
-                                        suppliers=pub.get("publish_supplier_sets") is True)
+                                        suppliers=pub.get("publish_supplier_sets") is True,
+                                        deferred=deferred)
     check_package_feed(profile, feed_url, tmp_target,
                        target if target.is_file() and not args.full_catalog_replace else None)
     tmp_target.replace(target)
